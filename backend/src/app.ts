@@ -65,11 +65,13 @@ const swaggerOptions = {
       description: 'AI-Powered Citizen Connect Platform REST API backend specs.',
     },
     servers: [
-      {
-        url: `http://localhost:${PORT}`,
-        description: 'Local development server',
-      },
-    ],
+  {
+    url:
+      process.env.API_URL ||
+      `http://localhost:${PORT}`,
+    description: 'API server',
+  },
+],
     components: {
       securitySchemes: {
         bearerAuth: {
