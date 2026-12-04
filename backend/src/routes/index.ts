@@ -4,9 +4,13 @@ import complaintsRoutes from './complaints.routes';
 import usersRoutes from './users.routes';
 import notificationsRoutes from './notifications.routes';
 import aiRoutes from './ai.routes';
+import healthRoutes from './health.routes';
+import dashboardRoutes from './dashboard.routes';
 
 const router = Router();
 
+router.use('/health', healthRoutes);
+router.use('/dashboard', dashboardRoutes);
 router.use('/auth', authRoutes);
 router.use('/complaints', complaintsRoutes);
 router.use('/users', usersRoutes);

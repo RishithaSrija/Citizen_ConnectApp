@@ -5,7 +5,7 @@ import { Search, UserCheck, UserX, AlertCircle, ShieldCheck } from 'lucide-react
 import { User } from '@/lib/db';
 
 export default function AdminUsers() {
-  const [users, setUsers] = useState<Omit<User, 'password'>[]>([]);
+  const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [error, setError] = useState('');

@@ -1,286 +1,224 @@
 import { Request, Response } from 'express';
-import { PrismaClient } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
-import * as jwt from 'jsonwebtoken';
-import { generateTokens, verifyRefreshToken } from '../middleware/auth';
-import { z } from 'zod';
+import { prisma } from '../config/database';
+import { AuthenticatedRequest } from '../middleware/auth';
+import { PasswordResetService } from '../services/passwordReset.service';
+import { BadRequestError, ForbiddenError, UnauthorizedError } from '../utils/AppError';
+import {
+  generateTokens,
+  getAuthCookieOptions,
+  getClearCookieOptions,
+  hashToken,
+  revokeAccessToken,
+  verifyRefreshToken,
+} from '../utils/jwt';
+import { sendSuccess } from '../utils/response';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super-secret-key-for-jwt-access-tokens-12345!';
+const ACCESS_COOKIE_MAX_AGE = 15 * 60 * 1000;
+const REFRESH_COOKIE_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 
-const prisma = new PrismaClient();
-
-const registerSchema = z.object({
-  name: z.string().min(2, 'Name must be at least 2 characters.'),
-  email: z.string().email('Invalid email address.'),
-  password: z.string().min(6, 'Password must be at least 6 characters.'),
-  phone: z.string().min(6, 'Invalid phone number.'),
-});
-
-const loginSchema = z.object({
-  email: z.string().email('Invalid email address.'),
-  password: z.string(),
-});
+function formatSafeUser(user: {
+  id: string;
+  fullName: string;
+  email: string;
+  role: string;
+  phone: string;
+  departmentId?: string | null;
+}) {
+  return {
+    id: user.id,
+    name: user.fullName,
+    fullName: user.fullName,
+    email: user.email,
+    role: user.role.toLowerCase(),
+    phone: user.phone,
+    departmentId: user.departmentId ?? null,
+  };
+}
 
 export class AuthController {
   static async register(req: Request, res: Response) {
-    try {
-      const validated = registerSchema.parse(req.body);
-      
-      const existingUser = await prisma.user.findUnique({
-        where: { email: validated.email.toLowerCase() },
-      });
+    const { name, email, password, phone, role, departmentId } = req.body;
 
-      if (existingUser) {
-        return res.status(400).json({ error: 'Email address is already in use.' });
-      }
-
-      const hashedPassword = await bcrypt.hash(validated.password, 10);
-
-      const user = await prisma.user.create({
-        data: {
-          fullName: validated.name,
-          email: validated.email.toLowerCase(),
-          password: hashedPassword,
-          phone: validated.phone,
-          role: 'citizen',
-        },
-      });
-
-      const { accessToken, refreshToken } = generateTokens(user.id, user.role);
-
-      // Save refresh token to user
-      await prisma.user.update({
-        where: { id: user.id },
-        data: { refreshToken },
-      });
-
-      // Set cookie for browser session fallback
-      res.cookie('access_token', accessToken, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        maxAge: 15 * 60 * 1000, // 15 mins
-        sameSite: 'lax',
-      });
-
-      res.cookie('refresh_token', refreshToken, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-        sameSite: 'lax',
-      });
-
-      // Also set the old frontend's 'user_session' cookie directly so that the layout check continues working seamlessly
-      const safeUser = {
-        id: user.id,
-        name: user.fullName,
-        email: user.email,
-        role: user.role,
-        phone: user.phone,
-      };
-      res.cookie('user_session', JSON.stringify(safeUser), {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        maxAge: 7 * 24 * 60 * 60 * 1000,
-        sameSite: 'lax',
-        path: '/',
-      });
-
-      return res.status(201).json({
-        message: 'Registration successful.',
-        user: safeUser,
-        accessToken,
-        refreshToken,
-      });
-    } catch (error) {
-      if (error instanceof z.ZodError) {
-        return res.status(400).json({ error: error.errors[0].message });
-      }
-      console.error('Register error:', error);
-      return res.status(500).json({ error: 'Server error during registration.' });
+    // Prevent unauthorized role or department assignment during public registration
+    if ((role && role.toLowerCase() !== 'citizen') || departmentId) {
+      throw new ForbiddenError(
+        'Cannot assign privileged role or department during public registration.',
+        'ROLE_ASSIGNMENT_FORBIDDEN'
+      );
     }
+
+    const normalizedEmail = email.toLowerCase();
+    const existingUser = await prisma.user.findUnique({
+      where: { email: normalizedEmail },
+    });
+
+    if (existingUser) {
+      throw new BadRequestError('Email address is already in use.', 'EMAIL_IN_USE');
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 12);
+
+    const user = await prisma.user.create({
+      data: {
+        fullName: name,
+        email: normalizedEmail,
+        password: hashedPassword,
+        phone,
+        role: 'citizen',
+      },
+    });
+
+    const { accessToken, refreshToken } = generateTokens(user.id, user.role);
+
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { refreshToken: hashToken(refreshToken) },
+    });
+
+    res.cookie('access_token', accessToken, getAuthCookieOptions(ACCESS_COOKIE_MAX_AGE));
+    res.cookie('refresh_token', refreshToken, getAuthCookieOptions(REFRESH_COOKIE_MAX_AGE));
+
+    return sendSuccess(
+      res,
+      {
+        message: 'Registration successful.',
+        user: formatSafeUser(user),
+      },
+      201
+    );
   }
 
   static async login(req: Request, res: Response) {
-    try {
-      const validated = loginSchema.parse(req.body);
+    const { email, password } = req.body;
+    const normalizedEmail = email.toLowerCase();
 
-      const user = await prisma.user.findUnique({
-        where: { email: validated.email.toLowerCase() },
-      });
+    const user = await prisma.user.findUnique({
+      where: { email: normalizedEmail },
+    });
 
-      if (!user) {
-        return res.status(401).json({ error: 'Invalid email or password.' });
-      }
-
-      const isPasswordValid = await bcrypt.compare(validated.password, user.password);
-      if (!isPasswordValid) {
-        return res.status(401).json({ error: 'Invalid email or password.' });
-      }
-
-      const { accessToken, refreshToken } = generateTokens(user.id, user.role);
-
-      await prisma.user.update({
-        where: { id: user.id },
-        data: { refreshToken },
-      });
-
-      // Set auth cookies
-      res.cookie('access_token', accessToken, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        maxAge: 15 * 60 * 1000,
-        sameSite: 'lax',
-      });
-
-      res.cookie('refresh_token', refreshToken, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        maxAge: 7 * 24 * 60 * 60 * 1000,
-        sameSite: 'lax',
-      });
-
-      const safeUser = {
-        id: user.id,
-        name: user.fullName,
-        email: user.email,
-        role: user.role,
-        phone: user.phone,
-      };
-
-      res.cookie('user_session', JSON.stringify(safeUser), {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        maxAge: 7 * 24 * 60 * 60 * 1000,
-        sameSite: 'lax',
-        path: '/',
-      });
-
-      return res.json({
-        message: 'Login successful.',
-        user: safeUser,
-        accessToken,
-        refreshToken,
-      });
-    } catch (error) {
-      if (error instanceof z.ZodError) {
-        return res.status(400).json({ error: error.errors[0].message });
-      }
-      console.error('Login error:', error);
-      return res.status(500).json({ error: 'Server error during login.' });
+    if (!user) {
+      throw new UnauthorizedError('Invalid email or password.', 'INVALID_CREDENTIALS');
     }
+
+    const isPasswordValid = await bcrypt.compare(password, user.password);
+    if (!isPasswordValid) {
+      throw new UnauthorizedError('Invalid email or password.', 'INVALID_CREDENTIALS');
+    }
+
+    const { accessToken, refreshToken } = generateTokens(user.id, user.role);
+
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { refreshToken: hashToken(refreshToken) },
+    });
+
+    res.cookie('access_token', accessToken, getAuthCookieOptions(ACCESS_COOKIE_MAX_AGE));
+    res.cookie('refresh_token', refreshToken, getAuthCookieOptions(REFRESH_COOKIE_MAX_AGE));
+
+    return sendSuccess(res, {
+      message: 'Login successful.',
+      user: formatSafeUser(user),
+    });
   }
 
   static async logout(req: Request, res: Response) {
-    try {
-      const user = (req as any).user;
-      if (user) {
-        await prisma.user.update({
-          where: { id: user.id },
-          data: { refreshToken: null },
-        });
-      }
+    const authReq = req as AuthenticatedRequest;
+    const user = authReq.user;
 
-      res.clearCookie('access_token');
-      res.clearCookie('refresh_token');
-      res.clearCookie('user_session', { path: '/' });
+    revokeAccessToken(authReq.accessTokenJti, authReq.accessTokenExp);
 
-      return res.json({ message: 'Logout successful.' });
-    } catch (error) {
-      console.error('Logout error:', error);
-      return res.status(500).json({ error: 'Server error during logout.' });
+    if (user) {
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { refreshToken: null },
+      });
     }
+
+    const clearOpts = getClearCookieOptions();
+    res.clearCookie('access_token', clearOpts);
+    res.clearCookie('refresh_token', clearOpts);
+    res.clearCookie('user_session', { path: '/' });
+
+    return sendSuccess(res, { message: 'Logout successful.' });
   }
 
   static async refresh(req: Request, res: Response) {
-    try {
-      const token = req.cookies.refresh_token || req.body.refreshToken;
+    const token = req.cookies?.refresh_token || req.body?.refreshToken;
 
-      if (!token) {
-        return res.status(401).json({ error: 'Refresh token is required.' });
-      }
-
-      const payload = verifyRefreshToken(token);
-      const user = await prisma.user.findUnique({
-        where: { id: payload.userId },
-      });
-
-      if (!user || user.refreshToken !== token) {
-        return res.status(401).json({ error: 'Invalid or revoked refresh token.' });
-      }
-
-      const tokens = generateTokens(user.id, user.role);
-
-      await prisma.user.update({
-        where: { id: user.id },
-        data: { refreshToken: tokens.refreshToken },
-      });
-
-      res.cookie('access_token', tokens.accessToken, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        maxAge: 15 * 60 * 1000,
-        sameSite: 'lax',
-      });
-
-      res.cookie('refresh_token', tokens.refreshToken, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        maxAge: 7 * 24 * 60 * 60 * 1000,
-        sameSite: 'lax',
-      });
-
-      return res.json({
-        accessToken: tokens.accessToken,
-        refreshToken: tokens.refreshToken,
-      });
-    } catch (error) {
-      console.error('Refresh token error:', error);
-      return res.status(401).json({ error: 'Invalid or expired refresh token.' });
+    if (!token) {
+      throw new UnauthorizedError('Refresh token is required.', 'REFRESH_TOKEN_REQUIRED');
     }
+
+    const payload = verifyRefreshToken(token);
+    const user = await prisma.user.findUnique({
+      where: { id: payload.userId },
+    });
+
+    if (!user || !user.refreshToken || user.refreshToken !== hashToken(token)) {
+      throw new UnauthorizedError('Invalid or revoked refresh token.', 'INVALID_REFRESH_TOKEN');
+    }
+
+    const tokens = generateTokens(user.id, user.role);
+
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { refreshToken: hashToken(tokens.refreshToken) },
+    });
+
+    res.cookie('access_token', tokens.accessToken, getAuthCookieOptions(ACCESS_COOKIE_MAX_AGE));
+    res.cookie('refresh_token', tokens.refreshToken, getAuthCookieOptions(REFRESH_COOKIE_MAX_AGE));
+
+    return sendSuccess(res, {
+      user: formatSafeUser(user),
+    });
   }
 
   static async forgotPassword(req: Request, res: Response) {
     const { email } = req.body;
-    if (!email) {
-      return res.status(400).json({ error: 'Email is required.' });
-    }
-
     const user = await prisma.user.findUnique({
       where: { email: email.toLowerCase() },
     });
 
-    if (!user) {
-      // Return 200 for security reasons to prevent email enumerations
-      return res.json({ message: 'If an account exists with this email, a reset password link has been sent.' });
+    if (user) {
+      const token = PasswordResetService.createToken(user.id, user.email);
+      try {
+        await PasswordResetService.deliverToken({ userId: user.id, email: user.email, token });
+      } catch {
+        PasswordResetService.discardToken(token);
+      }
     }
 
-    // Generate a temporary mock reset token
-    const resetToken = jwt.sign({ userId: user.id }, JWT_SECRET, { expiresIn: '1h' });
-
-    return res.json({
+    return sendSuccess(res, {
       message: 'If an account exists with this email, a reset password link has been sent.',
-      resetToken, // Return for simulation/integration testing convenience
     });
   }
 
   static async resetPassword(req: Request, res: Response) {
     const { token, newPassword } = req.body;
-    if (!token || !newPassword) {
-      return res.status(400).json({ error: 'Token and new password are required.' });
+    const consumed = PasswordResetService.consumeToken(token);
+
+    if (!consumed) {
+      throw new BadRequestError(
+        'Invalid or expired password reset token.',
+        'INVALID_RESET_TOKEN'
+      );
     }
 
-    try {
-      const payload = jwt.verify(token, JWT_SECRET) as { userId: string };
-      const hashedPassword = await bcrypt.hash(newPassword, 10);
+    const hashedPassword = await bcrypt.hash(newPassword, 12);
 
-      await prisma.user.update({
-        where: { id: payload.userId },
-        data: { password: hashedPassword },
-      });
+    await prisma.user.update({
+      where: { id: consumed.userId },
+      data: { password: hashedPassword, refreshToken: null },
+    });
 
-      return res.json({ message: 'Password has been reset successfully.' });
-    } catch (err) {
-      return res.status(400).json({ error: 'Invalid or expired password reset token.' });
-    }
+    return sendSuccess(res, { message: 'Password has been reset successfully.' });
+  }
+
+  static async me(req: Request, res: Response) {
+    const user = (req as AuthenticatedRequest).user;
+    return sendSuccess(res, {
+      user: user ? formatSafeUser(user) : null,
+    });
   }
 }

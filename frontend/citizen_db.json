@@ -4,7 +4,6 @@
       "id": "user-admin",
       "name": "Chief Administrator",
       "email": "admin@citizenconnect.gov",
-      "password": "admin123",
       "role": "admin",
       "phone": "+15550100",
       "status": "active",
@@ -14,7 +13,6 @@
       "id": "user-citizen",
       "name": "Aria Sterling",
       "email": "citizen@gmail.com",
-      "password": "citizen123",
       "role": "citizen",
       "phone": "+15550199",
       "status": "active",
@@ -23,7 +21,6 @@
     {
       "name": "Srija ",
       "email": "asani@gmail.com",
-      "password": "2685965",
       "role": "citizen",
       "phone": "+919247444976",
       "status": "active",
@@ -33,7 +30,6 @@
     {
       "name": "Rishitha Srija Kasani",
       "email": "rishithasrijakasani@gmail.com",
-      "password": "rishi@321",
       "role": "citizen",
       "phone": "+919247444976",
       "status": "active",

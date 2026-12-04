@@ -1,9 +1,14 @@
+import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 
 const prisma = new PrismaClient();
 
 async function main() {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('The database seed script is disabled in production.');
+  }
+
   console.log('Seeding database...');
 
   // 1. Clean existing database records
@@ -16,11 +21,48 @@ async function main() {
   await prisma.user.deleteMany({});
 
   // 2. Pre-hash passwords
-  const hashedAdminPassword = await bcrypt.hash('admin123', 10);
-  const hashedCitizenPassword = await bcrypt.hash('citizen123', 10);
-  const hashedSrijaPassword = await bcrypt.hash('2685965', 10);
+  const seedPasswordVariables = {
+    admin: 'SEED_ADMIN_PASSWORD',
+    citizen: 'SEED_CITIZEN_PASSWORD',
+    officer: 'SEED_OFFICER_PASSWORD',
+    srija: 'SEED_EXTRA_CITIZEN_PASSWORD',
+  };
+  const seedPasswords = Object.fromEntries(
+    Object.entries(seedPasswordVariables).map(([role, variable]) => [role, process.env[variable]])
+  ) as Record<keyof typeof seedPasswordVariables, string | undefined>;
+  const missingSeedPassword = Object.entries(seedPasswords).find(([, password]) => !password);
+  if (missingSeedPassword) {
+    const variableName = seedPasswordVariables[missingSeedPassword[0] as keyof typeof seedPasswordVariables];
+    throw new Error(`Set ${variableName} before seeding.`);
+  }
+  const weakSeedPassword = Object.entries(seedPasswords).find(([, password]) => (password?.length ?? 0) < 8);
+  if (weakSeedPassword) {
+    const variableName = seedPasswordVariables[weakSeedPassword[0] as keyof typeof seedPasswordVariables];
+    throw new Error(`${variableName} must contain at least 8 characters.`);
+  }
 
-  // 3. Seed Users
+  const hashedAdminPassword = await bcrypt.hash(seedPasswords.admin!, 12);
+  const hashedCitizenPassword = await bcrypt.hash(seedPasswords.citizen!, 12);
+  const hashedOfficerPassword = await bcrypt.hash(seedPasswords.officer!, 12);
+  const hashedSrijaPassword = await bcrypt.hash(seedPasswords.srija!, 12);
+
+  // 3. Seed Departments first so officer can be linked
+  const depts = [
+    { id: 'dept-roads', name: 'Roads Department', description: 'Handles potholes, street paving, and dividers.' },
+    { id: 'dept-water', name: 'Water Department', description: 'Manages water supply, pipe leaks, and drainage.' },
+    { id: 'dept-electricity', name: 'Electricity Department', description: 'Maintains streetlights, power lines, and transformers.' },
+    { id: 'dept-sanitation', name: 'Municipal Sanitation', description: 'Deals with waste collection, public toilets, and littering.' },
+    { id: 'dept-publicworks', name: 'Public Works', description: 'Maintains public parks, signage, and government facilities.' },
+    { id: 'dept-environment', name: 'Environment Department', description: 'Addresses air pollution, noise, tree felling, and pests.' },
+  ];
+
+  for (const dept of depts) {
+    await prisma.department.create({ data: dept });
+  }
+
+  console.log('Departments seeded successfully!');
+
+  // 4. Seed Users (Admin, Officer, Citizen)
   const admin = await prisma.user.create({
     data: {
       id: 'user-admin',
@@ -29,6 +71,18 @@ async function main() {
       password: hashedAdminPassword,
       role: 'admin',
       phone: '+15550100',
+    },
+  });
+
+  await prisma.user.create({
+    data: {
+      id: 'user-officer',
+      fullName: 'Marcus Vance',
+      email: 'officer@citizenconnect.gov',
+      password: hashedOfficerPassword,
+      role: 'officer',
+      phone: '+15550150',
+      departmentId: 'dept-roads',
     },
   });
 
@@ -55,22 +109,6 @@ async function main() {
   });
 
   console.log('Users seeded successfully!');
-
-  // 4. Seed Departments
-  const depts = [
-    { id: 'dept-roads', name: 'Roads Department', description: 'Handles potholes, street paving, and dividers.' },
-    { id: 'dept-water', name: 'Water Department', description: 'Manages water supply, pipe leaks, and drainage.' },
-    { id: 'dept-electricity', name: 'Electricity Department', description: 'Maintains streetlights, power lines, and transformers.' },
-    { id: 'dept-sanitation', name: 'Municipal Sanitation', description: 'Deals with waste collection, public toilets, and littering.' },
-    { id: 'dept-publicworks', name: 'Public Works', description: 'Maintains public parks, signage, and government facilities.' },
-    { id: 'dept-environment', name: 'Environment Department', description: 'Addresses air pollution, noise, tree felling, and pests.' },
-  ];
-
-  for (const dept of depts) {
-    await prisma.department.create({ data: dept });
-  }
-
-  console.log('Departments seeded successfully!');
 
   // 5. Seed Complaints
   const complaints = [
@@ -184,6 +222,10 @@ async function main() {
       data: {
         complaintId: createdComplaint.id,
         status: 'Submitted',
+        previousStatus: null,
+        newStatus: 'Submitted',
+        eventType: 'STATUS_CHANGE',
+        visibility: 'PUBLIC',
         remarks: 'Grievance submitted by citizen.',
         updatedBy: 'System'
       }
@@ -194,6 +236,10 @@ async function main() {
         data: {
           complaintId: createdComplaint.id,
           status: 'Under Review',
+          previousStatus: 'Submitted',
+          newStatus: 'Under Review',
+          eventType: 'STATUS_CHANGE',
+          visibility: 'PUBLIC',
           remarks: 'Complaint validation check completed.',
           updatedBy: 'Chief Administrator'
         }
@@ -205,6 +251,10 @@ async function main() {
         data: {
           complaintId: createdComplaint.id,
           status: 'Assigned',
+          previousStatus: 'Under Review',
+          newStatus: 'Assigned',
+          eventType: 'STATUS_CHANGE',
+          visibility: 'PUBLIC',
           remarks: `Dispatched work order request to ${comp.category} department.`,
           updatedBy: 'Chief Administrator'
         }
@@ -216,6 +266,10 @@ async function main() {
         data: {
           complaintId: createdComplaint.id,
           status: 'In Progress',
+          previousStatus: 'Assigned',
+          newStatus: 'In Progress',
+          eventType: 'STATUS_CHANGE',
+          visibility: 'PUBLIC',
           remarks: 'Ground service crew has been dispatched to correct issues.',
           updatedBy: `${comp.category} Department`
         }
@@ -227,6 +281,10 @@ async function main() {
         data: {
           complaintId: createdComplaint.id,
           status: 'Resolved',
+          previousStatus: 'In Progress',
+          newStatus: 'Resolved',
+          eventType: 'STATUS_CHANGE',
+          visibility: 'PUBLIC',
           remarks: 'Maintenance task execution completed successfully.',
           updatedBy: `${comp.category} Department`
         }
@@ -238,6 +296,10 @@ async function main() {
         data: {
           complaintId: createdComplaint.id,
           status: 'Closed',
+          previousStatus: 'Resolved',
+          newStatus: 'Closed',
+          eventType: 'STATUS_CHANGE',
+          visibility: 'PUBLIC',
           remarks: 'Ticket archived and confirmed resolved.',
           updatedBy: 'Aria Sterling'
         }

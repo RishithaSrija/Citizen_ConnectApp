@@ -1,8 +1,9 @@
 'use client';
 
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { Notification } from '@/lib/db';
+import { Notification } from '@/types';
 import { useAuth } from './AuthContext';
+import { apiFetch, SESSION_EXPIRED_EVENT } from '@/lib/apiClient';
 
 interface NotificationContextType {
   notifications: Notification[];
@@ -19,7 +20,15 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [polling, setPolling] = useState(true);
   const { user } = useAuth();
+
+  // Stop polling when session expires
+  useEffect(() => {
+    const handleExpired = () => setPolling(false);
+    window.addEventListener(SESSION_EXPIRED_EVENT, handleExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, handleExpired);
+  }, []);
 
   const refreshNotifications = useCallback(async () => {
     if (!user) {
@@ -27,79 +36,71 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       setUnreadCount(0);
       return;
     }
-    
     setLoading(true);
     try {
-      const res = await fetch('/api/notifications');
+      const res = await apiFetch('/api/notifications');
       if (res.ok) {
         const data = await res.json();
-        setNotifications(data.notifications || []);
-        setUnreadCount((data.notifications || []).filter((n: Notification) => !n.readStatus).length);
+        const list: Notification[] = data.notifications || [];
+        setNotifications(list);
+        setUnreadCount(list.filter((n) => !n.readStatus).length);
       }
-    } catch (error) {
-      console.error('Failed to fetch notifications:', error);
+    } catch {
+      // silent
     } finally {
       setLoading(false);
     }
   }, [user]);
 
-  // Poll for notifications periodically
   useEffect(() => {
+    setPolling(true);
     refreshNotifications();
-
-    if (!user) return;
-
-    const interval = setInterval(() => {
-      refreshNotifications();
-    }, 15000);
-
-    return () => clearInterval(interval);
   }, [user, refreshNotifications]);
+
+  // Poll every 15s while session is active
+  useEffect(() => {
+    if (!user || !polling) return;
+    const interval = setInterval(() => {
+      if (polling) refreshNotifications();
+    }, 15000);
+    return () => clearInterval(interval);
+  }, [user, polling, refreshNotifications]);
 
   const markAsRead = async (id: string) => {
     try {
-      const res = await fetch('/api/notifications', {
+      const res = await apiFetch('/api/notifications', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id }),
       });
       if (res.ok) {
-        setNotifications(prev =>
-          prev.map(n => (n.id === id ? { ...n, readStatus: true } : n))
-        );
-        setUnreadCount(prev => Math.max(0, prev - 1));
+        setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, readStatus: true } : n)));
+        setUnreadCount((prev) => Math.max(0, prev - 1));
       }
-    } catch (error) {
-      console.error('Failed to mark notification read:', error);
+    } catch {
+      // silent
     }
   };
 
   const markAllAsRead = async () => {
     try {
-      const res = await fetch('/api/notifications', {
+      const res = await apiFetch('/api/notifications', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ all: true }),
       });
       if (res.ok) {
-        setNotifications(prev => prev.map(n => ({ ...n, readStatus: true })));
+        setNotifications((prev) => prev.map((n) => ({ ...n, readStatus: true })));
         setUnreadCount(0);
       }
-    } catch (error) {
-      console.error('Failed to mark all notifications read:', error);
+    } catch {
+      // silent
     }
   };
 
   return (
     <NotificationContext.Provider
-      value={{
-        notifications,
-        unreadCount,
-        loading,
-        markAsRead,
-        markAllAsRead,
-        refreshNotifications
-      }}
+      value={{ notifications, unreadCount, loading, markAsRead, markAllAsRead, refreshNotifications }}
     >
       {children}
     </NotificationContext.Provider>

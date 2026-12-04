@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import {
@@ -17,16 +17,18 @@ import {
   ArrowLeft
 } from 'lucide-react';
 import { AISummary } from '@/lib/db';
+import { AIComplaintAnalysis } from '@/types';
 import MapContainer from '@/components/MapContainer';
 
 const CATEGORIES = [
-  'Roads',
+  'Roads and Infrastructure',
   'Water Supply',
   'Electricity',
   'Sanitation',
-  'Street Lights',
+  'Waste Management',
   'Public Safety',
-  'Environment',
+  'Drainage',
+  'Streetlights',
   'Other'
 ];
 
@@ -42,17 +44,19 @@ export default function ReportIssue() {
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState('');
   const [location, setLocation] = useState('');
+  const [contactName, setContactName] = useState('');
+  const [contactEmail, setContactEmail] = useState('');
   const [contactPhone, setContactPhone] = useState('');
-  const [images, setImages] = useState<string[]>([
-    'https://images.unsplash.com/photo-1515162305285-0293e4767cc2?auto=format&fit=crop&q=80&w=120' // Initial seeded image matching Stitch mockup
-  ]);
+  const [images, setImages] = useState<string[]>([]);
   
   // Coordinates
-  const [latitude, setLatitude] = useState(37.7749);
-  const [longitude, setLongitude] = useState(-122.4194);
+  const [latitude, setLatitude] = useState(0);
+  const [longitude, setLongitude] = useState(0);
+  const selectedPoint = useMemo(() => latitude !== 0 || longitude !== 0 ? { latitude, longitude } : null, [latitude, longitude]);
 
   // AI assist states
   const [aiSummary, setAiSummary] = useState<AISummary | null>(null);
+  const [aiAnalysis, setAiAnalysis] = useState<AIComplaintAnalysis | null>(null);
   const [aiAnalyzing, setAiAnalyzing] = useState(false);
   
   // Interaction states
@@ -63,6 +67,8 @@ export default function ReportIssue() {
   // Set default phone from user profile
   useEffect(() => {
     if (user) {
+      setContactName(user.fullName || user.name || '');
+      setContactEmail(user.email || '');
       setContactPhone(user.phone || '');
     }
   }, [user]);
@@ -80,8 +86,8 @@ export default function ReportIssue() {
     }
 
     Array.from(files).forEach(file => {
-      if (!file.type.startsWith('image/')) {
-        setError('Only image files are allowed.');
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+        setError('Only JPG, PNG or WebP images are allowed.');
         return;
       }
       if (file.size > 2 * 1024 * 1024) {
@@ -113,12 +119,13 @@ export default function ReportIssue() {
     setError('');
     setAiAnalyzing(true);
     setAiSummary(null);
+    setAiAnalysis(null);
 
     try {
       const res = await fetch('/api/ai/summarize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ description })
+        body: JSON.stringify({ title, description })
       });
 
       const data = await res.json();
@@ -127,11 +134,14 @@ export default function ReportIssue() {
       }
 
       setAiSummary(data.aiSummary);
-      if (CATEGORIES.includes(data.aiSummary.category)) {
-        setCategory(data.aiSummary.category);
-      } else {
-        setCategory('Other');
-      }
+      setAiAnalysis(data.aiAnalysis || null);
+      const categoryAliases: Record<string, string> = {
+        Roads: 'Roads and Infrastructure',
+        'Street Lights': 'Streetlights',
+        Environment: 'Waste Management',
+      };
+      const suggestedCategory = categoryAliases[data.aiSummary.category] || data.aiSummary.category;
+      if (!category && CATEGORIES.includes(suggestedCategory)) setCategory(suggestedCategory);
     } catch (err: any) {
       console.error(err);
       setError(err.message || 'Failed to analyze text.');
@@ -147,7 +157,7 @@ export default function ReportIssue() {
         (position) => {
           setLatitude(position.coords.latitude);
           setLongitude(position.coords.longitude);
-          setLocation(`GPS Pin Coordinates (${position.coords.latitude.toFixed(4)}, ${position.coords.longitude.toFixed(4)})`);
+          setError('GPS pin selected. Enter a nearby street, landmark, or public location name for the address.');
         },
         () => {
           setError('GPS location lookup failed. Please enter location manually.');
@@ -167,7 +177,7 @@ export default function ReportIssue() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          title: title || `Civic issue regarding ${category}`,
+          title,
           description,
           category,
           location,
@@ -175,7 +185,8 @@ export default function ReportIssue() {
           longitude,
           images,
           contactPhone,
-          aiSummary: aiSummary || undefined
+          contactName,
+          contactEmail
         })
       });
 
@@ -196,8 +207,8 @@ export default function ReportIssue() {
   };
 
   const handleNextStep1 = () => {
-    if (!category || !description) {
-      setError('Please select a category and fill in the description.');
+    if (!title.trim() || title.trim().length < 5 || !category || description.trim().length < 10) {
+      setError('Enter a title of at least 5 characters, choose a category, and describe the issue in at least 10 characters.');
       return;
     }
     setError('');
@@ -253,6 +264,17 @@ export default function ReportIssue() {
           {/* Form Step Contents */}
           {step === 1 && (
             <div className="form-step-container animate-fade-in">
+              <div className="form-input-card-stitch">
+                <label htmlFor="complaint-title" className="input-card-label">Complaint title</label>
+                <input
+                  id="complaint-title"
+                  value={title}
+                  onChange={e => { setTitle(e.target.value); setAiSummary(null); setAiAnalysis(null); }}
+                  placeholder="Summarize the issue"
+                  maxLength={160}
+                  required
+                />
+              </div>
               {/* Category card */}
               <div className="form-input-card-stitch">
                 <label className="input-card-label">Issue Category</label>
@@ -277,7 +299,7 @@ export default function ReportIssue() {
                   rows={6}
                   placeholder="Describe the issue in detail (e.g., specific landmark, size of pothole)..."
                   value={description}
-                  onChange={e => setDescription(e.target.value)}
+                  onChange={e => { setDescription(e.target.value); setAiSummary(null); setAiAnalysis(null); }}
                   required
                 />
               </div>
@@ -298,18 +320,29 @@ export default function ReportIssue() {
                   </div>
                   <div className="ai-preview-grid">
                     <div className="preview-item">
-                      <span className="p-label">Department:</span>
-                      <span className="p-val">{aiSummary.recommendedDepartment}</span>
+                      <span className="p-label">Predicted category:</span>
+                      <span className="p-val">{aiAnalysis?.predictedCategory || aiSummary.category}</span>
                     </div>
                     <div className="preview-item">
-                      <span className="p-label">Detected Priority:</span>
-                      <span className="p-val" style={{ color: 'var(--priority-high)' }}>{aiSummary.priority}</span>
+                      <span className="p-label">Confidence:</span>
+                      <span className="p-val">{aiAnalysis ? `${Math.round(aiAnalysis.confidence * 100)}%` : 'Unavailable'}</span>
                     </div>
+                    <div className="preview-item">
+                      <span className="p-label">Department:</span>
+                      <span className="p-val">{aiAnalysis?.departmentMatch?.name || aiSummary.recommendedDepartment}</span>
+                    </div>
+                    <div className="preview-item">
+                      <span className="p-label">Priority recommendation:</span>
+                      <span className="p-val" style={{ color: aiSummary.priority === 'Critical' || aiSummary.priority === 'High' ? 'var(--priority-high)' : 'var(--foreground)' }}>{aiAnalysis?.recommendedPriority || aiSummary.priority}</span>
+                    </div>
+                    {aiAnalysis?.priorityReason && <div className="preview-item full"><span className="p-label">Reason:</span><span className="p-val">{aiAnalysis.priorityReason}</span></div>}
+                    {aiAnalysis && <div className="preview-item"><span className="p-label">Sentiment:</span><span className="p-val">{aiAnalysis.sentiment}{aiAnalysis.needsFastHumanAttention ? ' · Faster review suggested' : ''}</span></div>}
                     <div className="preview-item full">
                       <span className="p-label">Summary:</span>
                       <p className="p-summary">"{aiSummary.summary}"</p>
                     </div>
                   </div>
+                  <p className="ai-advisory-note">AI output is advisory. Your selected category and staff review remain authoritative{aiAnalysis?.fallbackUsed ? ' · using local fallback analysis' : ''}.</p>
                 </div>
               )}
 
@@ -398,17 +431,17 @@ export default function ReportIssue() {
                 </div>
               </div>
 
-              {/* Mock map selection container */}
+              {/* Interactive map location picker */}
               <div className="form-input-card-stitch">
-                <label className="input-card-label">Map Picker coordinates</label>
-                <div className="map-picker-canvas-stitch">
-                  <div className="mock-map-marker blue-marker" style={{ top: '48%', left: '50%' }}>
-                    <span className="marker-dot-center" />
-                  </div>
-                  <span className="map-picker-coordinates">
-                    Pin positioned at SF Area ({latitude.toFixed(4)}, {longitude.toFixed(4)})
-                  </span>
-                </div>
+                <label className="input-card-label">Choose the issue location on the map</label>
+                <MapContainer
+                  height={250}
+                  selection={selectedPoint}
+                  onSelectionChange={(point) => { setLatitude(point.latitude); setLongitude(point.longitude); }}
+                />
+                <small style={{ display: 'block', marginTop: 8, color: 'var(--muted)' }}>
+                  {selectedPoint ? `Pin selected at ${latitude.toFixed(5)}, ${longitude.toFixed(5)}. The public map displays an approximate location.` : 'Use GPS or click the map to place a pin. Add a street or landmark above.'}
+                </small>
               </div>
 
               {/* Action buttons */}
@@ -469,11 +502,15 @@ export default function ReportIssue() {
                 </div>
               </div>
 
-              {/* Contact number details */}
+              {/* Contact details */}
               <div className="form-input-card-stitch">
+                <label htmlFor="name-contact" className="input-card-label">Contact name</label>
+                <input id="name-contact" value={contactName} onChange={e => setContactName(e.target.value)} maxLength={120} required />
+                <label htmlFor="email-contact" className="input-card-label">Contact email</label>
+                <input id="email-contact" type="email" value={contactEmail} onChange={e => setContactEmail(e.target.value)} maxLength={254} required />
                 <label htmlFor="phone-contact" className="input-card-label">Contact phone for updates</label>
                 <input
-                  type="text"
+                  type="tel"
                   id="phone-contact"
                   value={contactPhone}
                   onChange={e => setContactPhone(e.target.value)}

@@ -14,8 +14,9 @@ const DEPARTMENTS = [
   'Environment Department'
 ];
 
-const STATUSES = ['Submitted', 'Under Review', 'Assigned', 'In Progress', 'Resolved', 'Closed'];
-const PRIORITIES = ['Low', 'Medium', 'High'];
+const STATUSES = ['Submitted', 'Acknowledged', 'Under Review', 'In Progress', 'Resolved', 'Closed', 'Rejected', 'Assigned'];
+const PRIORITIES = ['Low', 'Medium', 'High', 'Critical'];
+const CATEGORIES = ['Roads and Infrastructure', 'Water Supply', 'Electricity', 'Sanitation', 'Waste Management', 'Public Safety', 'Drainage', 'Streetlights', 'Other'];
 
 export default function AdminComplaints() {
   const [complaints, setComplaints] = useState<Complaint[]>([]);
@@ -38,6 +39,8 @@ export default function AdminComplaints() {
   const [editPriority, setEditPriority] = useState('');
   const [editTime, setEditTime] = useState('');
   const [editNotes, setEditNotes] = useState('');
+  const [editOfficerId, setEditOfficerId] = useState('');
+  const [officers, setOfficers] = useState<Array<{ id: string; fullName: string; name?: string; department?: { name: string } | null }>>([]);
 
   const loadComplaints = async () => {
     try {
@@ -45,6 +48,11 @@ export default function AdminComplaints() {
       if (res.ok) {
         const data = await res.json();
         setComplaints(data.complaints || []);
+      }
+      const usersRes = await fetch('/api/admin/users');
+      if (usersRes.ok) {
+        const usersData = await usersRes.json();
+        setOfficers((usersData.users || []).filter((u: { role: string }) => u.role?.toLowerCase() === 'officer'));
       }
     } catch (err) {
       console.error(err);
@@ -61,6 +69,7 @@ export default function AdminComplaints() {
     setSelectedComp(comp);
     setEditStatus(comp.status);
     setEditDept(comp.department);
+    setEditOfficerId(comp.assignedOfficer?.id || '');
     setEditPriority(comp.priority);
     setEditTime(comp.estimatedResolutionTime || '');
     setEditNotes(comp.internalNotes || '');
@@ -86,10 +95,11 @@ export default function AdminComplaints() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           status: editStatus,
-          department: editDept,
+          department: editDept && editDept !== 'Awaiting Routing' ? editDept : undefined,
+          officerId: editOfficerId || null,
           priority: editPriority,
           estimatedResolutionTime: editTime,
-          internalNotes: editNotes
+          investigationNote: editNotes || undefined
         })
       });
 
@@ -113,8 +123,8 @@ export default function AdminComplaints() {
 
   // Run searches
   const filteredComplaints = complaints.filter(c => {
-    const matchesSearch = c.title.toLowerCase().includes(search.toLowerCase()) || 
-                          c.id.toLowerCase().includes(search.toLowerCase()) || 
+    const matchesSearch = c.title.toLowerCase().includes(search.toLowerCase()) ||
+                          (c.complaintNumber || c.id).toLowerCase().includes(search.toLowerCase()) ||
                           c.location.toLowerCase().includes(search.toLowerCase());
     const matchesStatus = statusFilter === 'All' || c.status === statusFilter;
     const matchesCat = categoryFilter === 'All' || c.category === categoryFilter;
@@ -152,14 +162,7 @@ export default function AdminComplaints() {
             <label htmlFor="cat-select">Category</label>
             <select id="cat-select" value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)}>
               <option value="All">All Categories</option>
-              <option value="Roads">Roads</option>
-              <option value="Water Supply">Water Supply</option>
-              <option value="Electricity">Electricity</option>
-              <option value="Sanitation">Sanitation</option>
-              <option value="Street Lights">Street Lights</option>
-              <option value="Public Safety">Public Safety</option>
-              <option value="Environment">Environment</option>
-              <option value="Other">Other</option>
+              {CATEGORIES.map(category => <option key={category} value={category}>{category}</option>)}
             </select>
           </div>
         </div>
@@ -195,7 +198,7 @@ export default function AdminComplaints() {
               <tbody>
                 {filteredComplaints.map((c) => (
                   <tr key={c.id}>
-                    <td style={{ fontWeight: 800, color: 'var(--primary)', fontSize: '12.5px' }}>{c.id}</td>
+                    <td style={{ fontWeight: 800, color: 'var(--primary)', fontSize: '12.5px' }}>{c.complaintNumber || c.id}</td>
                     <td>
                       <div style={{ display: 'flex', flexDirection: 'column' }}>
                         <span style={{ fontWeight: 700, color: 'var(--foreground)' }}>{c.title}</span>
@@ -227,7 +230,7 @@ export default function AdminComplaints() {
             {/* Modal Header */}
             <div className="modal-header">
               <div>
-                <span className="modal-ticket-id">Manage Ticket: {selectedComp.id}</span>
+                <span className="modal-ticket-id">Manage Ticket: {selectedComp.complaintNumber || selectedComp.id}</span>
                 <h3 className="modal-title">{selectedComp.title}</h3>
               </div>
               <button onClick={closeDetailsModal} className="btn-close-modal">
@@ -262,18 +265,35 @@ export default function AdminComplaints() {
                   </div>
 
                   {/* AI Assistance insights */}
-                  {selectedComp.aiSummary && (
+                  {(selectedComp.aiAnalysis || selectedComp.aiSummary) && (
                     <div className="info-review-group ai-insight-box">
                       <div className="ai-insight-header">
                         <Sparkles size={14} />
-                        <span>AI Diagnostic Diagnostics</span>
+                        <span>AI complaint intelligence · advisory</span>
                       </div>
-                      <p className="ai-insight-summary">"{selectedComp.aiSummary.summary}"</p>
+                      <p className="ai-insight-summary">"{selectedComp.aiAnalysis?.summary || selectedComp.aiSummary?.summary}"</p>
                       <div className="ai-insight-meta">
-                        <span className="a-meta">Rec Category: <strong>{selectedComp.aiSummary.category}</strong></span>
-                        <span className="a-meta">Rec Dept: <strong>{selectedComp.aiSummary.recommendedDepartment}</strong></span>
-                        <span className="a-meta">Priority: <strong>{selectedComp.aiSummary.priority}</strong></span>
+                        <span className="a-meta">Predicted category: <strong>{selectedComp.aiAnalysis?.predictedCategory || selectedComp.aiSummary?.category}</strong></span>
+                        <span className="a-meta">Confidence: <strong>{selectedComp.aiAnalysis ? `${Math.round(selectedComp.aiAnalysis.confidence * 100)}%` : 'Unavailable'}</strong></span>
+                        <span className="a-meta">Priority suggestion: <strong>{selectedComp.aiAnalysis?.recommendedPriority || selectedComp.aiSummary?.priority}</strong></span>
+                        <span className="a-meta">Department suggestion: <strong>{selectedComp.aiAnalysis?.departmentMatch?.name || selectedComp.aiAnalysis?.departmentRecommendation || selectedComp.aiSummary?.recommendedDepartment}</strong></span>
+                        {selectedComp.aiAnalysis && <span className="a-meta">Sentiment: <strong>{selectedComp.aiAnalysis.sentiment}{selectedComp.aiAnalysis.needsFastHumanAttention ? ' · Faster human review suggested' : ''}</strong></span>}
                       </div>
+                      {selectedComp.aiAnalysis?.priorityReason && <p className="ai-insight-summary">Priority reason: {selectedComp.aiAnalysis.priorityReason}</p>}
+                      {selectedComp.aiAnalysis && <small className="ai-model-meta">{selectedComp.aiAnalysis.provider} · {selectedComp.aiAnalysis.model} · {new Date(selectedComp.aiAnalysis.analysisTimestamp).toLocaleString()}{selectedComp.aiAnalysis.fallbackUsed ? ' · fallback analysis' : ''}</small>}
+                      {!!selectedComp.aiAnalysis?.duplicateCandidates?.length && (
+                        <div className="duplicate-review-panel">
+                          <strong>Possible duplicates · administrator review</strong>
+                          <p>Similarity is only a review signal. These complaints were not changed automatically.</p>
+                          {selectedComp.aiAnalysis.duplicateCandidates.map(candidate => (
+                            <div className="duplicate-candidate" key={candidate.id}>
+                              <span><strong>{candidate.complaintNumber}</strong> · {candidate.title}<small>{candidate.category} · {candidate.status}{candidate.distanceMeters === null ? '' : ` · ${candidate.distanceMeters} m away`}</small></span>
+                              <span className="duplicate-score">{Math.round(candidate.similarity * 100)}% · {candidate.reviewStatus === 'PENDING_REVIEW' ? 'Review' : candidate.reviewStatus}</span>
+                              {complaints.find(item => item.id === candidate.id) && <button type="button" className="btn btn-secondary" onClick={() => { const match = complaints.find(item => item.id === candidate.id); if (match) openDetailsModal(match); }}>Open</button>}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -303,8 +323,19 @@ export default function AdminComplaints() {
 
                   <div className="action-form-group">
                     <label htmlFor="modal-dept">Override / Assign Department</label>
-                    <select id="modal-dept" value={editDept} onChange={e => setEditDept(e.target.value)}>
+                    <select id="modal-dept" value={editDept === 'Awaiting Routing' ? '' : editDept} onChange={e => { setEditDept(e.target.value); setEditOfficerId(''); }}>
+                      <option value="">Select department</option>
                       {DEPARTMENTS.map(d => <option key={d} value={d}>{d}</option>)}
+                    </select>
+                  </div>
+
+                  <div className="action-form-group">
+                    <label htmlFor="modal-officer">Assign Officer</label>
+                    <select id="modal-officer" value={editOfficerId} onChange={e => setEditOfficerId(e.target.value)}>
+                      <option value="">Unassigned</option>
+                      {officers.filter(officer => officer.department?.name === editDept).map(officer => (
+                        <option key={officer.id} value={officer.id}>{officer.fullName || officer.name}</option>
+                      ))}
                     </select>
                   </div>
 
@@ -327,11 +358,11 @@ export default function AdminComplaints() {
                   </div>
 
                   <div className="action-form-group">
-                    <label htmlFor="modal-notes">Internal Notes & Timeline Updates</label>
+                    <label htmlFor="modal-notes">Private investigation notes</label>
                     <textarea
                       id="modal-notes"
                       rows={4}
-                      placeholder="Add update notes visible to the citizen timeline..."
+                      placeholder="Add a private note for complaint staff..."
                       value={editNotes}
                       onChange={e => setEditNotes(e.target.value)}
                     />
@@ -612,6 +643,13 @@ export default function AdminComplaints() {
           font-size: 11px;
           color: var(--muted);
         }
+
+        .ai-model-meta { display: block; margin-top: 8px; color: var(--muted); }
+        .duplicate-review-panel { display: grid; gap: 8px; margin-top: 14px; border-top: 1px solid var(--card-border); padding-top: 12px; font-size: 12px; }
+        .duplicate-review-panel > p { color: var(--muted); margin: 0; }
+        .duplicate-candidate { display: flex; align-items: center; gap: 10px; justify-content: space-between; padding: 8px; border: 1px solid var(--card-border); border-radius: var(--radius-sm); background: var(--card); }
+        .duplicate-candidate small { display: block; color: var(--muted); margin-top: 3px; }
+        .duplicate-score { color: var(--primary); font-weight: 700; white-space: nowrap; }
 
         .modal-images {
           display: flex;

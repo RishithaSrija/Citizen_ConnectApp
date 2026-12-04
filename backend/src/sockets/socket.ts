@@ -1,60 +1,78 @@
 import { Server as SocketServer, Socket } from 'socket.io';
 import { Server as HttpServer } from 'http';
-import * as jwt from 'jsonwebtoken';
-
-const JWT_SECRET = process.env.JWT_SECRET || 'super-secret-key-for-jwt-access-tokens-12345!';
+import { isOriginAllowed } from '../config/cors';
+import { verifyAccessToken } from '../utils/jwt';
+import { logger } from '../utils/logger';
 
 let io: SocketServer | null = null;
 
 export const initializeSocket = (server: HttpServer) => {
   io = new SocketServer(server, {
     cors: {
-      origin: process.env.CLIENT_URL || 'http://localhost:3000',
+      origin: (origin, callback) => {
+        if (isOriginAllowed(origin)) {
+          return callback(null, true);
+        }
+        return callback(new Error('Origin not allowed by Socket.IO CORS policy'));
+      },
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
       credentials: true,
     },
   });
 
   io.on('connection', (socket: Socket) => {
-    console.log(`Socket client connected: ${socket.id}`);
+    logger.debug('Socket client connected', { socketId: socket.id });
 
-    // Allow the client to register their userId to join a unique room
-    socket.on('join_room', (data: { userId: string; token?: string }) => {
-      if (data.userId) {
-        // Option to verify JWT for production security
-        if (data.token) {
-          try {
-            jwt.verify(data.token, JWT_SECRET);
-          } catch (err) {
-            console.warn(`Unauthenticated socket connection attempt in room registration: ${socket.id}`);
-            return;
-          }
-        }
-        socket.join(`user_${data.userId}`);
-        console.log(`Socket ${socket.id} joined room user_${data.userId}`);
+    // Join authenticated user's personal room derived from verified JWT
+    socket.on('join_room', (data: { userId?: string; token?: string }) => {
+      const handshakeToken =
+        typeof socket.handshake.auth?.token === 'string'
+          ? socket.handshake.auth.token
+          : undefined;
+      const token = data?.token || handshakeToken;
+
+      if (!token) {
+        logger.warn('Socket join_room rejected: missing auth token', {
+          socketId: socket.id,
+        });
+        socket.emit('auth_error', { error: 'Authentication token is required.' });
+        return;
+      }
+
+      try {
+        const payload = verifyAccessToken(token);
+        const room = `user_${payload.userId}`;
+        socket.join(room);
+        logger.debug('Socket joined authenticated room', {
+          socketId: socket.id,
+          room,
+        });
+      } catch {
+        logger.warn('Socket join_room rejected: invalid token', {
+          socketId: socket.id,
+        });
+        socket.emit('auth_error', { error: 'Invalid or expired authentication token.' });
       }
     });
 
     socket.on('disconnect', () => {
-      console.log(`Socket client disconnected: ${socket.id}`);
+      logger.debug('Socket client disconnected', { socketId: socket.id });
     });
   });
 
   return io;
 };
 
-export const getIO = () => {
-  return io;
-};
+export const getIO = () => io;
 
-/**
- * Emits an event in real-time to a specific authenticated user
- */
-export const emitToUser = (userId: string, event: string, data: any) => {
+export const emitToUser = (userId: string, event: string, data: unknown) => {
   if (io) {
     io.to(`user_${userId}`).emit(event, data);
-    console.log(`Emitted real-time event "${event}" to user_${userId}`);
+    logger.debug('Emitted real-time event', { event, userId });
   } else {
-    console.warn(`Socket.IO not initialized. Cannot emit event "${event}" to user_${userId}`);
+    logger.warn('Socket.IO not initialized; skipping real-time emit', {
+      event,
+      userId,
+    });
   }
 };

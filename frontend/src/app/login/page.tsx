@@ -1,30 +1,35 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense } from 'react';
 import { useAuth } from '@/context/AuthContext';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { Sparkles, Mail, Lock, AlertCircle, Shield, User } from 'lucide-react';
+import { Sparkles, Mail, Lock, AlertCircle } from 'lucide-react';
+import { getDashboardPathForRole } from '@/lib/apiClient';
 
-export default function LoginPage() {
+function LoginForm() {
   const { user, login, loading } = useAuth();
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const expired = searchParams.get('expired') === '1';
+  const redirect = searchParams.get('redirect') ?? '';
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  // Redirect if session is already active
+  // Redirect if already authenticated
   useEffect(() => {
     if (!loading && user) {
-      if (user.role === 'admin') {
-        router.push('/admin/dashboard');
-      } else {
-        router.push('/citizen/dashboard');
-      }
+      const dashboardPath = getDashboardPathForRole(user.role);
+      const allowedPrefix = dashboardPath.split('/').slice(0, 2).join('/');
+      const safeRedirect = redirect.startsWith(`${allowedPrefix}/`) || redirect === allowedPrefix
+        ? redirect
+        : dashboardPath;
+      router.replace(safeRedirect);
     }
-  }, [user, loading, router]);
+  }, [user, loading, router, redirect]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -32,31 +37,11 @@ export default function LoginPage() {
       setError('Please fill in all fields.');
       return;
     }
-
     setError('');
     setSubmitting(true);
-
     const res = await login(email, password);
     if (!res.success) {
       setError(res.error || 'Authentication failed. Please verify credentials.');
-      setSubmitting(false);
-    }
-  };
-
-  // Quick Login Helpers
-  const handleQuickLogin = async (role: 'citizen' | 'admin') => {
-    setError('');
-    setSubmitting(true);
-
-    const targetEmail = role === 'admin' ? 'admin@citizenconnect.gov' : 'citizen@gmail.com';
-    const targetPass = role === 'admin' ? 'admin123' : 'citizen123';
-
-    setEmail(targetEmail);
-    setPassword(targetPass);
-
-    const res = await login(targetEmail, targetPass);
-    if (!res.success) {
-      setError(res.error || 'Authentication failed.');
       setSubmitting(false);
     }
   };
@@ -69,6 +54,13 @@ export default function LoginPage() {
           <h3>Citizen Connect</h3>
         </Link>
         <span className="login-subtitle">Access your citizen dashboard or administrator console.</span>
+
+        {expired && (
+          <div className="form-warn-banner">
+            <AlertCircle size={18} />
+            <span>Session expired. Please sign in again.</span>
+          </div>
+        )}
 
         {error && (
           <div className="form-error-banner">
@@ -110,37 +102,14 @@ export default function LoginPage() {
             </div>
           </div>
 
+          <div className="forgot-link-row">
+            <Link href="/forgot-password" className="forgot-link">Forgot password?</Link>
+          </div>
+
           <button type="submit" className="btn btn-primary" style={{ width: '100%', marginTop: '8px' }} disabled={submitting}>
             {submitting ? 'Authenticating...' : 'Sign In'}
           </button>
         </form>
-
-        <div className="login-divider">
-          <span>or testing quick-links</span>
-        </div>
-
-        {/* Quick Testing buttons */}
-        <div className="quick-login-buttons">
-          <button
-            type="button"
-            className="btn btn-secondary btn-quick"
-            onClick={() => handleQuickLogin('citizen')}
-            disabled={submitting}
-          >
-            <User size={16} />
-            <span>Quick Citizen Login</span>
-          </button>
-
-          <button
-            type="button"
-            className="btn btn-secondary btn-quick"
-            onClick={() => handleQuickLogin('admin')}
-            disabled={submitting}
-          >
-            <Shield size={16} style={{ color: 'var(--primary)' }} />
-            <span>Quick Admin Login</span>
-          </button>
-        </div>
 
         <span className="register-footer-text">
           New to Citizen Connect? <Link href="/register">Create citizen account</Link>
@@ -149,140 +118,62 @@ export default function LoginPage() {
 
       <style jsx>{`
         .login-layout {
-          height: 100vh;
-          width: 100vw;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          background: radial-gradient(circle at 50% 50%, rgba(99, 102, 241, 0.06) 0%, transparent 60%);
+          height: 100vh; width: 100vw;
+          display: flex; align-items: center; justify-content: center;
+          background: radial-gradient(circle at 50% 50%, rgba(99,102,241,0.06) 0%, transparent 60%);
           padding: 24px;
         }
-
         .login-card {
-          background-color: var(--card);
-          border: 1px solid var(--card-border);
-          border-radius: var(--radius-lg);
-          padding: 40px;
-          max-width: 440px;
-          width: 100%;
+          background-color: var(--card); border: 1px solid var(--card-border);
+          border-radius: var(--radius-lg); padding: 40px;
+          max-width: 440px; width: 100%;
           box-shadow: var(--shadow-xl);
-          display: flex;
-          flex-direction: column;
-          gap: 16px;
+          display: flex; flex-direction: column; gap: 16px;
         }
-
-        .login-logo-group {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-          justify-content: center;
-          align-self: center;
-        }
-
-        .login-logo-group h3 {
-          font-size: 20px;
-          font-weight: 800;
-        }
-
-        .login-subtitle {
-          font-size: 13px;
-          color: var(--muted);
-          text-align: center;
-          margin-bottom: 8px;
-          line-height: 1.4;
-        }
-
-        .login-form {
-          display: flex;
-          flex-direction: column;
-          gap: 16px;
-        }
-
-        .form-group {
-          display: flex;
-          flex-direction: column;
-        }
-
-        .input-icon-wrapper {
-          position: relative;
-        }
-
-        .input-icon {
-          position: absolute;
-          left: 14px;
-          top: 50%;
-          transform: translateY(-50%);
-          color: var(--muted);
-          pointer-events: none;
-        }
-
+        .login-logo-group { display: flex; align-items: center; gap: 8px; justify-content: center; align-self: center; }
+        .login-logo-group h3 { font-size: 20px; font-weight: 800; }
+        .login-subtitle { font-size: 13px; color: var(--muted); text-align: center; margin-bottom: 8px; line-height: 1.4; }
+        .login-form { display: flex; flex-direction: column; gap: 16px; }
+        .form-group { display: flex; flex-direction: column; }
+        .input-icon-wrapper { position: relative; }
+        .input-icon { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+        .forgot-link-row { display: flex; justify-content: flex-end; }
+        .forgot-link { font-size: 12px; color: var(--primary); font-weight: 600; text-decoration: none; }
+        .forgot-link:hover { text-decoration: underline; }
         .form-error-banner {
-          background-color: var(--priority-high-bg);
-          color: var(--priority-high);
-          padding: 10px 14px;
-          border-radius: var(--radius-md);
-          display: flex;
-          align-items: center;
-          gap: 10px;
-          font-size: 13px;
-          font-weight: 600;
+          background-color: var(--priority-high-bg); color: var(--priority-high);
+          padding: 10px 14px; border-radius: var(--radius-md);
+          display: flex; align-items: center; gap: 10px;
+          font-size: 13px; font-weight: 600;
         }
-
+        .form-warn-banner {
+          background-color: rgba(234,179,8,0.1); color: #ca8a04;
+          padding: 10px 14px; border-radius: var(--radius-md);
+          display: flex; align-items: center; gap: 10px;
+          font-size: 13px; font-weight: 600;
+        }
         .login-divider {
-          display: flex;
-          align-items: center;
-          text-align: center;
-          color: var(--muted);
-          font-size: 11px;
-          font-weight: 700;
-          text-transform: uppercase;
-          letter-spacing: 0.04em;
-          margin: 10px 0;
+          display: flex; align-items: center; text-align: center;
+          color: var(--muted); font-size: 11px; font-weight: 700;
+          text-transform: uppercase; letter-spacing: 0.04em; margin: 10px 0;
         }
-
-        .login-divider::before,
-        .login-divider::after {
-          content: '';
-          flex: 1;
-          border-bottom: 1px solid var(--muted-light);
-        }
-
-        .login-divider:not(:empty)::before {
-          margin-right: 10px;
-        }
-
-        .login-divider:not(:empty)::after {
-          margin-left: 10px;
-        }
-
-        .quick-login-buttons {
-          display: flex;
-          flex-direction: column;
-          gap: 10px;
-        }
-
-        .btn-quick {
-          justify-content: center;
-          font-size: 12.5px;
-          padding: 10px;
-          background-color: var(--card-hover);
-        }
-
-        .btn-quick:hover {
-          border-color: var(--primary);
-        }
-
-        .register-footer-text {
-          font-size: 13px;
-          color: var(--muted);
-          text-align: center;
-          margin-top: 12px;
-        }
-
-        .register-footer-text a {
-          font-weight: 700;
-        }
+        .login-divider::before, .login-divider::after { content: ''; flex: 1; border-bottom: 1px solid var(--muted-light); }
+        .login-divider:not(:empty)::before { margin-right: 10px; }
+        .login-divider:not(:empty)::after { margin-left: 10px; }
+        .quick-login-buttons { display: flex; flex-direction: column; gap: 10px; }
+        .btn-quick { justify-content: center; font-size: 12.5px; padding: 10px; background-color: var(--card-hover); }
+        .btn-quick:hover { border-color: var(--primary); }
+        .register-footer-text { font-size: 13px; color: var(--muted); text-align: center; margin-top: 12px; }
+        .register-footer-text a { font-weight: 700; }
       `}</style>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense fallback={null}>
+      <LoginForm />
+    </Suspense>
   );
 }

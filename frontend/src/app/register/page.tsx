@@ -5,6 +5,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { Sparkles, Mail, Lock, User, Phone, AlertCircle } from 'lucide-react';
+import { getDashboardPathForRole } from '@/lib/apiClient';
 
 export default function RegisterPage() {
   const { user, register, loading } = useAuth();
@@ -20,7 +21,7 @@ export default function RegisterPage() {
   // Redirect if already logged in
   useEffect(() => {
     if (!loading && user) {
-      router.push('/citizen/dashboard');
+      router.replace(getDashboardPathForRole(user.role));
     }
   }, [user, loading, router]);
 
@@ -113,7 +114,8 @@ export default function RegisterPage() {
               <input
                 type="password"
                 id="password"
-                placeholder="Minimum 6 characters"
+                placeholder="Minimum 8 characters"
+                minLength={8}
                 value={password}
                 onChange={e => setPassword(e.target.value)}
                 style={{ paddingLeft: '40px' }}

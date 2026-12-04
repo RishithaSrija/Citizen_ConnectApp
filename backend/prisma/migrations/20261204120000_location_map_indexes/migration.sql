@@ -1,0 +1,2 @@
+CREATE INDEX "Complaint_latitude_longitude_idx" ON "Complaint"("latitude", "longitude");
+CREATE INDEX "Complaint_category_status_priority_createdAt_idx" ON "Complaint"("category", "status", "priority", "createdAt");

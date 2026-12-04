@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '@/context/AuthContext';
+import { useNotifications } from '@/context/NotificationContext';
 import { useRouter, usePathname } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -15,21 +16,25 @@ import {
   Menu,
   X,
   Lock,
-  Bell
+  Bell,
+  Check
 } from 'lucide-react';
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
   const { user, loading, logout } = useAuth();
+  const { notifications, unreadCount, markAsRead, markAllAsRead } = useNotifications();
   const router = useRouter();
   const pathname = usePathname();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
 
   // Authenticate admin check
   useEffect(() => {
     if (!loading && !user) {
       router.push('/login');
     } else if (!loading && user && user.role !== 'admin') {
-      router.push('/citizen/dashboard');
+      if (user.role === 'officer') router.push('/officer/dashboard');
+      else router.push('/citizen/dashboard');
     }
   }, [user, loading, router]);
 
@@ -95,11 +100,11 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         <div className="sidebar-footer-stitch">
           <div className="user-profile-summary-stitch">
             <div className="profile-avatar-stitch" style={{ backgroundColor: 'var(--primary)', color: 'white' }}>
-              AD
+              {user.name ? user.name.split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 2) : 'AD'}
             </div>
             <div className="profile-info-stitch">
               <span className="profile-name-stitch">{user.name}</span>
-              <span className="profile-id-stitch">Chief Administrator</span>
+              <span className="profile-id-stitch">Administrator</span>
             </div>
           </div>
           <button onClick={logout} className="btn btn-secondary btn-signout-stitch">
@@ -120,9 +125,45 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           </div>
 
           <div className="nav-header-right">
-            <div className="notif-bell-container-stitch">
+            <div className="notif-bell-container-stitch" onClick={() => setNotifOpen(!notifOpen)}>
               <Bell size={20} style={{ color: 'var(--muted)' }} />
+              {unreadCount > 0 && <span className="notif-badge-stitch" />}
             </div>
+
+            {notifOpen && (
+              <div className="notif-dropdown-stitch animate-fade-in">
+                <div className="notif-dropdown-header-stitch">
+                  <span>Notifications</span>
+                  {unreadCount > 0 && (
+                    <button onClick={markAllAsRead} className="btn-mark-all-stitch">
+                      Mark all read
+                    </button>
+                  )}
+                </div>
+                <div className="notif-dropdown-body-stitch">
+                  {notifications.length === 0 ? (
+                    <div className="notif-empty-stitch">No notifications.</div>
+                  ) : (
+                    notifications.map((notif) => (
+                      <div key={notif.id} className={`notif-item-stitch ${notif.readStatus ? 'read' : 'unread'}`}>
+                        <p className="notif-message-stitch">{notif.message}</p>
+                        <div className="notif-meta-stitch">
+                          <span className="notif-time-stitch">
+                            {new Date(notif.createdAt).toLocaleDateString()}
+                          </span>
+                          {!notif.readStatus && (
+                            <button onClick={() => markAsRead(notif.id)} className="btn-mark-read-stitch" title="Mark read">
+                              <Check size={10} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="top-user-avatar">
               <img src="https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?auto=format&fit=crop&q=80&w=100" alt="Admin" />
             </div>

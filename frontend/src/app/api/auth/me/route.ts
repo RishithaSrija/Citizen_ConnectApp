@@ -1,18 +1,6 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { getCurrentUser } from '@/lib/auth';
+import { NextRequest } from 'next/server';
+import { proxyToBackend } from '@/lib/backendProxy';
 
-export async function GET(req: NextRequest) {
-  try {
-    const user = await getCurrentUser();
-    if (!user) {
-      return NextResponse.json({ user: null });
-    }
-    
-    // Omit password
-    const { password: _, ...safeUser } = user as any;
-    return NextResponse.json({ user: safeUser });
-  } catch (error) {
-    console.error('Session retrieval error:', error);
-    return NextResponse.json({ user: null });
-  }
+export async function GET(_req: NextRequest) {
+  return proxyToBackend('/api/auth/me', { requireAuth: true });
 }

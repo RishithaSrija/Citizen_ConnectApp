@@ -1,116 +1,167 @@
-import express, { Request, Response, NextFunction } from 'express';
-import { createServer } from 'http';
+import express from 'express';
+import { createServer, Server as HttpServer } from 'http';
 import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import cookieParser from 'cookie-parser';
-import * as dotenv from 'dotenv';
 import path from 'path';
 import swaggerUi from 'swagger-ui-express';
 import swaggerJSDoc from 'swagger-jsdoc';
 
-// Load env variables
-dotenv.config();
-
+import { env } from './config/env';
+import { corsOptions } from './config/cors';
+import { connectDatabase, disconnectDatabase } from './config/database';
+import { requestLogger } from './middleware/requestLogger';
+import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import apiRoutes from './routes';
+import healthRoutes from './routes/health.routes';
 import { initializeSocket } from './sockets/socket';
+import { logger } from './utils/logger';
+import { AppError } from './utils/AppError';
 
-const app = express();
-const httpServer = createServer(app);
-const PORT = Number(process.env.PORT) || 5000;
+export interface AppInstance {
+  app: express.Express;
+  httpServer: HttpServer;
+}
 
-// Initialize real-time Socket.IO mapping
-initializeSocket(httpServer);
+export function createApp(): AppInstance {
+  const app = express();
+  const httpServer = createServer(app);
 
-// 1. Security Headers via Helmet
-app.use(
-  helmet({
-    contentSecurityPolicy: false, // Turn off for easier swagger/images loading in dev
-  })
-);
+  if (env.trustProxy) {
+    app.set('trust proxy', 1);
+  }
 
-// 2. CORS setup supporting cookie transmission
-const allowedOrigin = process.env.CLIENT_URL || 'http://localhost:3000';
-app.use(
-  cors({
-    origin: allowedOrigin,
-    credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept'],
-  })
-);
+  // Initialize Socket.IO
+  initializeSocket(httpServer);
 
-// 3. Parser Middlewares
-app.use(express.json({ limit: '10mb' })); // Max payload for base64 uploads
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
-app.use(cookieParser());
+  // 1. Security headers
+  app.use(
+    helmet({
+      contentSecurityPolicy: false,
+    })
+  );
 
-// 4. Rate Limiter to guard production API
-const apiLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 200, // limit each IP to 200 requests per windowMs
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Too many requests. Please try again after 15 minutes.' },
-});
-app.use('/api/', apiLimiter);
+  // 2. CORS configuration (supports comma-separated CLIENT_URL + optional regex)
+  app.use(cors(corsOptions));
 
-// 5. Swagger Setup
-const swaggerOptions = {
-  definition: {
-    openapi: '3.0.0',
-    info: {
-      title: 'CivicLink API Documentation',
-      version: '1.0.0',
-      description: 'AI-Powered Citizen Connect Platform REST API backend specs.',
+  // 3. Body & cookie parsers
+  app.use(express.json({ limit: '12mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '12mb' }));
+  app.use(cookieParser());
+
+  // 4. Request logging
+  app.use(requestLogger);
+
+  // 5. Rate limiter for API routes
+  const apiLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 200,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      success: false,
+      error: 'Too many requests. Please try again after 15 minutes.',
+      code: 'RATE_LIMITED',
     },
-    servers: [
-  {
-    url:
-      process.env.API_URL ||
-      `http://localhost:${PORT}`,
-    description: 'API server',
-  },
-],
-    components: {
-      securitySchemes: {
-        bearerAuth: {
-          type: 'http',
-          scheme: 'bearer',
-          bearerFormat: 'JWT',
+  });
+  app.use('/api/', apiLimiter);
+
+  // 6. Swagger UI
+  const swaggerOptions = {
+    definition: {
+      openapi: '3.0.0',
+      info: {
+        title: 'CivicLink API Documentation',
+        version: '1.0.0',
+        description: 'AI-Powered Citizen Connect Platform REST API backend specs.',
+      },
+      servers: [
+        {
+          url: env.apiUrl,
+          description: 'API server',
+        },
+      ],
+      components: {
+        securitySchemes: {
+          bearerAuth: {
+            type: 'http',
+            scheme: 'bearer',
+            bearerFormat: 'JWT',
+          },
         },
       },
     },
-  },
-  apis: [path.join(__dirname, './routes/*.ts'), path.join(__dirname, './routes/*.js')],
-};
+    apis: [path.join(__dirname, './routes/*.ts'), path.join(__dirname, './routes/*.js')],
+  };
 
-const swaggerSpec = swaggerJSDoc(swaggerOptions);
-app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
+  const swaggerSpec = swaggerJSDoc(swaggerOptions);
+  app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
 
-// 6. Base Health Check
-app.get('/health', (req: Request, res: Response) => {
-  res.json({ status: 'ok', time: new Date() });
-});
+  // 7. Health check routes (both /health and /api/health)
+  app.use('/health', healthRoutes);
 
-// 7. Mount Main API Router
-app.use('/api', apiRoutes);
+  // Non-production test helper route only when NODE_ENV === 'test'
+  if (env.isTest) {
+    app.get('/__test/boom', () => {
+      throw new Error('Simulated internal failure with sensitive secret=abc');
+    });
+    app.get('/__test/operational', () => {
+      throw new AppError('Operational test error', 422, 'TEST_UNPROCESSABLE');
+    });
+    app.get('/__test/internal-app-error', () => {
+      throw new AppError('Sensitive internal operation detail', 500, 'INTERNAL_DATABASE_FAILURE');
+    });
+  }
 
-// 8. Global Error Handler
-app.use((err: any, req: Request, res: Response, next: NextFunction) => {
-  console.error('Unhandled Error Caught:', err);
-  const status = err.statusCode || 500;
-  const message = err.message || 'An unexpected server error occurred.';
-  return res.status(status).json({ error: message });
-});
+  // 8. Main API router
+  app.use('/api', apiRoutes);
 
-// 9. Startup Listener
-httpServer.listen(PORT, '0.0.0.0', () => {
-  console.log(`========================================`);
-  console.log(` CivicLink Backend Server Online        `);
-  console.log(` Port: ${PORT}                          `);
-  console.log(` API Docs: http://localhost:${PORT}/api/docs `);
-  console.log(`========================================`);
-});
+  // 9. 404 & Centralized error handling
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+
+  return { app, httpServer };
+}
+
+export async function startServer(): Promise<HttpServer> {
+  await connectDatabase();
+
+  const { httpServer } = createApp();
+
+  await new Promise<void>((resolve) => {
+    httpServer.listen(env.port, '0.0.0.0', () => {
+      logger.info('CivicLink Backend Server Online', {
+        port: env.port,
+        nodeEnv: env.nodeEnv,
+      });
+      resolve();
+    });
+  });
+
+  const shutdown = async (signal: string) => {
+    logger.info('Shutdown signal received', { signal });
+    httpServer.close(async () => {
+      await disconnectDatabase();
+      process.exit(0);
+    });
+  };
+
+  process.once('SIGINT', () => void shutdown('SIGINT'));
+  process.once('SIGTERM', () => void shutdown('SIGTERM'));
+
+  return httpServer;
+}
+
+const { app } = createApp();
+
+if (require.main === module) {
+  startServer().catch((error) => {
+    logger.error('Failed to start backend server', {
+      errorName: error instanceof Error ? error.name : 'UnknownError',
+    });
+    process.exit(1);
+  });
+}
 
 export default app;

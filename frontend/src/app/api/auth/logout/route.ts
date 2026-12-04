@@ -1,15 +1,11 @@
-import { NextResponse } from 'next/server';
-import { clearSession } from '@/lib/auth';
+import { NextRequest } from 'next/server';
+import { proxyToBackend, clearAuthCookies } from '@/lib/backendProxy';
 
-export async function POST() {
-  try {
-    await clearSession();
-    return NextResponse.json({ success: true, message: 'Logged out successfully' });
-  } catch (error) {
-    console.error('Logout route error:', error);
-    return NextResponse.json(
-      { error: 'An unexpected error occurred during logout' },
-      { status: 500 }
-    );
-  }
+export async function POST(_req: NextRequest) {
+  const res = await proxyToBackend('/api/auth/logout', {
+    method: 'POST',
+    requireAuth: true,
+  });
+  clearAuthCookies(res);
+  return res;
 }

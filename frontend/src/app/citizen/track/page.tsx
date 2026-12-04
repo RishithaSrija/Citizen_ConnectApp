@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Check, CheckCircle2, ChevronDown, ChevronUp, Plus, Sparkles, MapPin, Briefcase, Calendar, Clock, AlertCircle } from 'lucide-react';
+import { ChevronDown, ChevronUp, Plus, Sparkles, MapPin, Briefcase, Calendar, Clock, AlertCircle, Search, CheckCircle2 } from 'lucide-react';
 import { Complaint } from '@/lib/db';
 
 export default function TrackGrievance() {
@@ -13,10 +13,12 @@ export default function TrackGrievance() {
   const [complaints, setComplaints] = useState<Complaint[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<'All' | 'Open' | 'Resolved'>('All');
+  const [ticketSearch, setTicketSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('All');
+  const [statusFilter, setStatusFilter] = useState('All');
   
   // Accordion expanded card IDs
   const [expandedIds, setExpandedIds] = useState<string[]>([]);
-  const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -48,41 +50,19 @@ export default function TrackGrievance() {
     );
   };
 
-  const handleCloseComplaint = async (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    setError('');
-    setUpdatingId(id);
-
-    try {
-      const res = await fetch(`/api/complaints/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: 'Closed' })
-      });
-      const data = await res.json();
-
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to close ticket');
-      }
-
-      setComplaints(prev => prev.map(c => c.id === id ? data.complaint : c));
-    } catch (err: any) {
-      console.error(err);
-      setError(err.message || 'Error updating status.');
-    } finally {
-      setUpdatingId(null);
-    }
-  };
-
   const getStitchCategoryTag = (category: string) => {
     switch (category) {
       case 'Roads':
+      case 'Roads and Infrastructure':
         return 'Infrastructure';
       case 'Water Supply':
       case 'Electricity':
+      case 'Streetlights':
       case 'Street Lights':
         return 'Utilities';
       case 'Sanitation':
+      case 'Waste Management':
+      case 'Drainage':
       case 'Environment':
         return 'Public Space';
       default:
@@ -109,11 +89,14 @@ export default function TrackGrievance() {
   // Run filters
   const filtered = complaints.filter(c => {
     if (filter === 'Resolved') {
-      return ['Resolved', 'Closed'].includes(c.status);
+      if (!['Resolved', 'Closed'].includes(c.status)) return false;
     }
     if (filter === 'Open') {
-      return ['Submitted', 'Under Review', 'Assigned', 'In Progress'].includes(c.status);
+      if (!['Submitted', 'Acknowledged', 'Under Review', 'Assigned', 'In Progress'].includes(c.status)) return false;
     }
+    if (ticketSearch && !(c.complaintNumber || '').toLowerCase().includes(ticketSearch.trim().toLowerCase())) return false;
+    if (categoryFilter !== 'All' && c.category !== categoryFilter) return false;
+    if (statusFilter !== 'All' && c.status !== statusFilter) return false;
     return true;
   });
 
@@ -145,6 +128,18 @@ export default function TrackGrievance() {
         </button>
       </div>
 
+      <div className="complaint-search-filters">
+        <label className="ticket-search"><Search size={16} /><input aria-label="Search by ticket ID" value={ticketSearch} onChange={e => setTicketSearch(e.target.value)} placeholder="Search by ticket ID" /></label>
+        <select aria-label="Filter by category" value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)}>
+          <option value="All">All categories</option>
+          {['Roads and Infrastructure', 'Water Supply', 'Electricity', 'Sanitation', 'Waste Management', 'Public Safety', 'Drainage', 'Streetlights', 'Other'].map(value => <option key={value}>{value}</option>)}
+        </select>
+        <select aria-label="Filter by status" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
+          <option value="All">All statuses</option>
+          {['Submitted', 'Acknowledged', 'Under Review', 'In Progress', 'Resolved', 'Closed', 'Rejected'].map(value => <option key={value}>{value}</option>)}
+        </select>
+      </div>
+
       {error && (
         <div className="form-error-banner animate-fade-in">
           <AlertCircle size={16} />
@@ -165,17 +160,6 @@ export default function TrackGrievance() {
         ) : (
           filtered.map((c) => {
             const isExpanded = expandedIds.includes(c.id);
-            const statusIdx = ['Submitted', 'Under Review', 'Assigned', 'In Progress', 'Resolved', 'Closed'].indexOf(c.status);
-            
-            // Check steps active indexes
-            const step1Done = statusIdx >= 0;
-            const step2Done = statusIdx >= 1;
-            const step3Done = statusIdx >= 2; // Assigned or later
-            const step4Done = statusIdx >= 4; // Resolved or Closed
-
-            const step3Active = c.status === 'Assigned' || c.status === 'In Progress';
-            const step4Active = c.status === 'Resolved';
-
             return (
               <div key={c.id} className="track-card-stitch" onClick={() => toggleExpand(c.id)}>
                 <div className="card-top-summary-stitch">
@@ -186,7 +170,7 @@ export default function TrackGrievance() {
                   <div className="card-body-details-stitch">
                     <div className="card-badge-row-stitch">
                       <span className="card-category-tag-stitch">{getStitchCategoryTag(c.category)}</span>
-                      <span className="card-id-text-stitch">ID: #{c.id.split('-')[1] || c.id}</span>
+                      <span className="card-id-text-stitch">Ticket: {c.complaintNumber || c.id}</span>
                       <div className="card-chevron-stitch">
                         {isExpanded ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
                       </div>
@@ -194,46 +178,7 @@ export default function TrackGrievance() {
 
                     <h3 className="card-title-text-stitch">{c.title}</h3>
 
-                    {/* Progress Nodes timeline grid */}
-                    <div className="card-progress-stepper-stitch">
-                      <div className="stepper-nodes-line">
-                        <div className="line-connector" style={{ width: step4Done ? '100%' : step3Done ? '66%' : step2Done ? '33%' : '0%' }} />
-                      </div>
-                      
-                      <div className="stepper-nodes-row">
-                        {/* Node 1: Submitted */}
-                        <div className="stepper-node">
-                          <div className={`node-circle ${step1Done ? 'done' : ''}`}>
-                            <Check size={10} />
-                          </div>
-                          <span className={`node-label ${step1Done ? 'active' : ''}`}>Submitted</span>
-                        </div>
-
-                        {/* Node 2: Review */}
-                        <div className="stepper-node">
-                          <div className={`node-circle ${step2Done ? 'done' : ''}`}>
-                            {step2Done ? <Check size={10} /> : null}
-                          </div>
-                          <span className={`node-label ${step2Done ? 'active' : ''}`}>Review</span>
-                        </div>
-
-                        {/* Node 3: Dispatched */}
-                        <div className="stepper-node">
-                          <div className={`node-circle ${step4Done ? 'done' : step3Active ? 'inprogress' : ''}`}>
-                            {step4Done ? <Check size={10} /> : step3Active ? <span className="inner-dot-stitch" /> : null}
-                          </div>
-                          <span className={`node-label ${step3Done ? 'active' : ''}`}>Dispatched</span>
-                        </div>
-
-                        {/* Node 4: Resolved */}
-                        <div className="stepper-node">
-                          <div className={`node-circle ${step4Done ? 'done' : step4Active ? 'inprogress' : ''}`}>
-                            {step4Done ? <Check size={10} /> : step4Active ? <span className="inner-dot-stitch" /> : null}
-                          </div>
-                          <span className={`node-label ${step4Done ? 'active' : ''}`}>Resolved</span>
-                        </div>
-                      </div>
-                    </div>
+                    <div className="current-status-line">Current status: <strong>{c.status}</strong></div>
                   </div>
                 </div>
 
@@ -253,6 +198,7 @@ export default function TrackGrievance() {
                           <span className="exp-lbl"><Briefcase size={12} /><span>Assigned Department</span></span>
                           <span className="exp-val">{c.department}</span>
                         </div>
+                        {c.assignedOfficer?.name && <div className="exp-meta-group"><span className="exp-lbl"><Briefcase size={12} /><span>Assigned Officer</span></span><span className="exp-val">{c.assignedOfficer.name}</span></div>}
 
                         <div className="exp-meta-group">
                           <span className="exp-lbl"><Clock size={12} /><span>Estimated Resolution Time</span></span>
@@ -269,6 +215,7 @@ export default function TrackGrievance() {
                       <div className="expanded-notes-details">
                         <h4 className="notes-header-stitch">Grievance Description</h4>
                         <p className="description-p-stitch">{c.description}</p>
+                        {c.images?.length > 0 && <div className="citizen-images"><strong>Supporting images</strong><div>{c.images.map((url, index) => <a key={`${url}-${index}`} href={url} target="_blank" rel="noreferrer"><img src={url} alt={`Complaint evidence ${index + 1}`} /></a>)}</div></div>}
                         
                         {c.aiSummary && (
                           <div className="ai-digest-box-stitch">
@@ -280,22 +227,20 @@ export default function TrackGrievance() {
                           </div>
                         )}
 
-                        {c.internalNotes && (
-                          <div className="admin-timeline-notes-stitch">
-                            <span className="notes-tag-stitch">Staff Update Notes:</span>
-                            <p className="notes-p-stitch">"{c.internalNotes}"</p>
-                          </div>
-                        )}
-
-                        {c.status === 'Resolved' && (
-                          <button
-                            onClick={(e) => handleCloseComplaint(c.id, e)}
-                            className="btn btn-primary btn-close-ticket-stitch"
-                            disabled={updatingId === c.id}
-                          >
-                            <span>{updatingId === c.id ? 'Archiving...' : 'Close Ticket & Confirm'}</span>
-                          </button>
-                        )}
+                        <div className="history-timeline" aria-label="Complaint status history">
+                          <h4 className="notes-header-stitch">Progress history</h4>
+                          {(c.statusUpdates || []).map((update, index) => (
+                            <div className="history-entry" key={update.id || `${update.timestamp}-${index}`}>
+                              <span className="history-marker"><CheckCircle2 size={15} /></span>
+                              <div><strong>{update.newStatus || update.status}</strong>
+                                {update.previousStatus && update.previousStatus !== update.newStatus && <small className="history-transition">{update.previousStatus} → {update.newStatus}</small>}
+                                {update.remarks && <p>{update.remarks}</p>}
+                                <small>{update.updatedBy} · {new Date(update.timestamp).toLocaleString()}</small>
+                              </div>
+                            </div>
+                          ))}
+                          {c.resolutionEvidence?.length ? <div className="resolution-evidence"><strong>Resolution evidence</strong><div>{c.resolutionEvidence.map((url, index) => <a key={`${url}-${index}`} href={url} target="_blank" rel="noreferrer">View image {index + 1}</a>)}</div></div> : null}
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -307,6 +252,22 @@ export default function TrackGrievance() {
       </div>
 
       <style jsx>{`
+        .complaint-search-filters { display: flex; gap: 10px; flex-wrap: wrap; }
+        .complaint-search-filters select, .ticket-search { min-height: 40px; border: 1px solid var(--card-border); border-radius: var(--radius-md); background: var(--card); color: var(--foreground); padding: 0 12px; }
+        .ticket-search { flex: 1; min-width: 220px; display: flex; align-items: center; gap: 8px; }
+        .ticket-search input { width: 100%; border: 0; outline: 0; background: transparent; color: inherit; }
+        .current-status-line { margin-top: 8px; font-size: 13px; color: var(--muted); }
+        .history-timeline { display: grid; gap: 12px; margin-top: 18px; }
+        .history-entry { display: flex; align-items: flex-start; gap: 10px; border-left: 2px solid var(--primary-light); padding: 0 0 4px 10px; }
+        .history-marker { color: var(--primary); }
+        .history-entry p { margin: 4px 0; color: var(--foreground); font-size: 13px; }
+        .history-entry small { color: var(--muted); }
+        .resolution-evidence { display: grid; gap: 6px; }
+        .resolution-evidence div { display: flex; gap: 12px; flex-wrap: wrap; }
+        .citizen-images { display: grid; gap: 8px; margin-top: 16px; }
+        .citizen-images div { display: flex; gap: 8px; flex-wrap: wrap; }
+        .citizen-images img { width: 84px; height: 84px; object-fit: cover; border-radius: var(--radius-sm); }
+        .history-transition { display: block; margin-top: 3px; color: var(--muted); }
         .track-header-row-stitch {
           display: flex;
           justify-content: space-between;

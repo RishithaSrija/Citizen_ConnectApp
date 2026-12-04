@@ -1,73 +1,47 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { DB } from '@/lib/db';
-import { getCurrentUser } from '@/lib/auth';
+import { NextRequest } from 'next/server';
+import { proxyToBackend } from '@/lib/backendProxy';
 
 export async function GET(
-  req: NextRequest,
+  _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  try {
-    const user = await getCurrentUser();
-    if (!user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-
-    const { id } = await params;
-    const complaint = DB.getComplaintById(id);
-    if (!complaint) {
-      return NextResponse.json({ error: 'Complaint not found' }, { status: 404 });
-    }
-
-    // Enforce role check
-    if (user.role === 'citizen' && complaint.userId !== user.id) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-    }
-
-    return NextResponse.json({ complaint });
-  } catch (error) {
-    console.error('Fetch complaint details error:', error);
-    return NextResponse.json(
-      { error: 'An unexpected error occurred while fetching complaint details' },
-      { status: 500 }
-    );
-  }
+  const { id } = await params;
+  return proxyToBackend(`/api/complaints/${id}`, { requireAuth: true });
 }
 
 export async function PUT(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  try {
-    const user = await getCurrentUser();
-    if (!user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+  const { id } = await params;
+  const body = await req.json();
+  return proxyToBackend(`/api/complaints/${id}`, {
+    method: 'PUT',
+    body,
+    requireAuth: true,
+  });
+}
 
-    const { id } = await params;
-    const body = await req.json();
+export async function PATCH(
+  req: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params;
+  const body = await req.json();
+  return proxyToBackend(`/api/complaints/${id}`, {
+    method: 'PATCH',
+    body,
+    requireAuth: true,
+  });
+}
 
-    const existing = DB.getComplaintById(id);
-    if (!existing) {
-      return NextResponse.json({ error: 'Complaint not found' }, { status: 404 });
-    }
-
-    // Citizen check: can only mark 'Closed'
-    if (user.role === 'citizen') {
-      if (body.status !== 'Closed') {
-        return NextResponse.json({ error: 'Citizens are only allowed to close their own tickets' }, { status: 403 });
-      }
-      if (existing.userId !== user.id) {
-        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-      }
-    }
-
-    const updated = DB.updateComplaint(id, body);
-    return NextResponse.json({ complaint: updated });
-  } catch (error) {
-    console.error('Update complaint error:', error);
-    return NextResponse.json(
-      { error: 'An unexpected error occurred while updating the complaint' },
-      { status: 500 }
-    );
-  }
+export async function DELETE(
+  _req: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params;
+  return proxyToBackend(`/api/complaints/${id}`, {
+    method: 'DELETE',
+    requireAuth: true,
+  });
 }

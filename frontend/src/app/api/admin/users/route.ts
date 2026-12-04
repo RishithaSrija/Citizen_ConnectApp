@@ -1,57 +1,35 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { DB } from '@/lib/db';
-import { getCurrentUser } from '@/lib/auth';
+import { NextRequest } from 'next/server';
+import { proxyToBackend } from '@/lib/backendProxy';
 
-export async function GET(req: NextRequest) {
-  try {
-    const user = await getCurrentUser();
-    if (!user || user.role !== 'admin') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-
-    const users = DB.getUsers().map(u => {
-      const { password, ...safeUser } = u;
-      return safeUser;
-    });
-
-    return NextResponse.json({ users });
-  } catch (error) {
-    console.error('Fetch users error:', error);
-    return NextResponse.json(
-      { error: 'An unexpected error occurred while fetching users' },
-      { status: 500 }
-    );
-  }
+export async function GET(_req: NextRequest) {
+  return proxyToBackend('/api/users', { requireAuth: true });
 }
 
+// Keep backwards compat: PUT to update user status (admin)
 export async function PUT(req: NextRequest) {
-  try {
-    const user = await getCurrentUser();
-    if (!user || user.role !== 'admin') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-
-    const { userId, status } = await req.json();
-
-    if (!userId || !status) {
-      return NextResponse.json(
-        { error: 'User ID and status are required' },
-        { status: 400 }
-      );
-    }
-
-    const updated = DB.updateUserStatus(userId, status);
-    if (!updated) {
-      return NextResponse.json({ error: 'User not found' }, { status: 404 });
-    }
-
-    const { password, ...safeUser } = updated;
-    return NextResponse.json({ user: safeUser });
-  } catch (error) {
-    console.error('Update user status error:', error);
-    return NextResponse.json(
-      { error: 'An unexpected error occurred while updating user status' },
-      { status: 500 }
-    );
+  const body = await req.json();
+  const { userId, ...rest } = body;
+  if (!userId) {
+    const { NextResponse } = await import('next/server');
+    return NextResponse.json({ error: 'userId required' }, { status: 400 });
   }
+  return proxyToBackend(`/api/users/${userId}/role`, {
+    method: 'PATCH',
+    body: rest,
+    requireAuth: true,
+  });
+}
+
+export async function PATCH(req: NextRequest) {
+  const body = await req.json();
+  const { userId, ...rest } = body;
+  if (!userId) {
+    const { NextResponse } = await import('next/server');
+    return NextResponse.json({ error: 'userId required' }, { status: 400 });
+  }
+  return proxyToBackend(`/api/users/${userId}/role`, {
+    method: 'PATCH',
+    body: rest,
+    requireAuth: true,
+  });
 }

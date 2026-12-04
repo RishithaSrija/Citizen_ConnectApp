@@ -1,156 +1,83 @@
-# CivicLink Full-Stack Express Backend Server
+# Citizen Connect Backend
 
-This is the Node.js + Express.js + TypeScript backend for **CivicLink – AI Powered Citizen Connect Platform**. It connects directly with the Next.js frontend, managing database records via Prisma ORM, utilizing Cloudinary for file storage, and integrating OpenAI GPT models for text and image vision inspection.
+Express 4, TypeScript, Prisma, and PostgreSQL API for Citizen Connect. The Next.js frontend calls this API through its server-side route handlers (BFF), which forward authenticated requests to the backend.
 
----
+## Code organization
 
-## Technical Architecture & Flow
+- `src/config/` — validated environment, CORS, and Prisma connection setup
+- `src/routes/` — API route registration
+- `src/controllers/` — HTTP request handlers
+- `src/services/` — AI, image storage, and password reset logic
+- `src/middleware/` — authentication, validation, request logging, and errors
+- `src/validators/` — Zod request schemas
+- `src/utils/` — errors, JWT helpers, logging, and response helpers
+- `prisma/` — PostgreSQL schema and seed data
+- `tests/` — Node test runner coverage for configuration and API routes
 
-```
-   ┌────────────────────────────────────────────────┐
-   │             Next.js Frontend (3000)             │
-   └───────────────┬───────────────────▲────────────┘
-                   │ /api/* rewrites   │ Socket.IO
-                   ▼                   │ Push events
-   ┌───────────────────────────────────┴────────────┐
-   │             Express Backend (5000)             │
-   └───────────────┬───────────────────▲────────────┘
-                   │ Prisma Client     │ AI Summaries &
-                   ▼                   │ Vision Analysis
-   ┌───────────────────────────────┐ ┌─┴────────────┐
-   │    PostgreSQL Database (DB)   │ │  OpenAI API  │
-   └───────────────────────────────┘ └──────────────┘
-```
+## Local development
 
----
+1. Copy `.env.example` to `.env` and set local PostgreSQL connection URLs and JWT secrets.
+2. Install dependencies with `npm install`.
+3. Start PostgreSQL (for example, `docker compose up -d postgres`).
+4. Create/apply a local schema migration with `npx prisma migrate dev --name init`.
+5. Run `npm run dev` to start the API on port 5000.
 
-## Technology Stack
+The seed command clears existing database rows before inserting demo data. Use it only against a disposable development database.
 
-- **Server Core:** Node.js, Express.js, TypeScript.
-- **Database ORM:** PostgreSQL & Prisma ORM.
-- **Security:** Helmet, CORS, Express-Rate-Limit.
-- **Real-Time:** Socket.IO server pushing live update notifications.
-- **AI Services:** OpenAI SDK (Text Classification and GPT-4 Vision).
-- **Blob Storage:** Cloudinary SDK for file evidence uploads.
-- **Documentation:** Swagger (OpenAPI 3.0) via `/api/docs`.
+## Environment variables
 
----
+Copy `.env.example` for local development. The backend reads platform variables directly in Render and does not require a checked-in `.env` file.
 
-## Directory Layout
+| Variable | Purpose | Required |
+| --- | --- | --- |
+| `DATABASE_URL` | PostgreSQL runtime connection URL | Yes |
+| `DIRECT_URL` | Direct PostgreSQL URL used by Prisma schema and migration operations | Yes |
+| `JWT_SECRET` | Access and reset token signing secret (at least 32 characters) | Yes |
+| `JWT_REFRESH_SECRET` | Refresh token signing secret (at least 32 characters) | Yes |
+| `CLIENT_URL` | Comma-separated allowed frontend origins for CORS | Defaults to local frontend; set explicitly on Render |
+| `PORT` | HTTP listener port | Optional; defaults to 5000, Render supplies its port |
+| `NODE_ENV` | Runtime mode; production enables proxy and secure-cookie behavior | Optional; set to `production` on Render |
+| `TRUST_PROXY` | Explicitly enables reverse-proxy handling | Optional; enabled automatically in production |
+| `LOG_LEVEL` | `debug`, `info`, `warn`, or `error` | Optional; defaults to `info` |
+| `CORS_ORIGIN_REGEX` | Optional regex for additional frontend preview origins | Optional |
+| `API_URL` | Public backend URL shown in Swagger metadata | Optional |
+| `JWT_ACCESS_EXPIRES_IN` | Access-token lifetime | Optional; defaults to `15m` |
+| `JWT_REFRESH_EXPIRES_IN` | Refresh-token lifetime | Optional; defaults to `7d` |
+| `RESEND_API_KEY` | Resend key used to deliver password reset links | Required in production |
+| `EMAIL_FROM` | Verified sender address for reset emails | Required in production |
+| `SEED_ADMIN_PASSWORD`, `SEED_CITIZEN_PASSWORD`, `SEED_OFFICER_PASSWORD`, `SEED_EXTRA_CITIZEN_PASSWORD` | Local demo account passwords; used only by the destructive seed script | Required only when seeding |
+| `GEMINI_API_KEY` | Enables backend Gemini classification, embeddings, image analysis, and chat | Optional; validated local fallbacks are used without it |
+| `GEMINI_MODEL` | Gemini text model used for complaint analysis and chat | Optional; defaults to `gemini-3.5-flash-lite` |
+| `GEMINI_EMBEDDING_MODEL` | Gemini embedding model used for duplicate suggestions | Optional; defaults to `gemini-embedding-001` |
+| `AI_REQUEST_TIMEOUT_MS` | Per-request provider timeout in milliseconds | Optional; defaults to 12000 |
+| `CLOUDINARY_CLOUD_NAME` | Cloudinary account name for image uploads | Optional; configure with both credentials below |
+| `CLOUDINARY_API_KEY` | Cloudinary API key | Optional; configure with both credentials above/below |
+| `CLOUDINARY_API_SECRET` | Cloudinary API secret | Optional; configure with both credentials above |
 
-```
-backend/
-├── prisma/
-│   ├── schema.prisma   # PostgreSQL prisma models definition
-│   └── seed.ts         # Data seeder containing default accounts and departments
-├── src/
-│   ├── controllers/    # API Request handlers (auth, complaints, users, notifications)
-│   ├── middleware/     # JWT Auth verifier and role validation guards
-│   ├── routes/         # Router mounts matching API specifications
-│   ├── services/       # Cloudinary file managers and OpenAI wrappers
-│   ├── sockets/        # Socket.IO client-joining rooms utilities
-│   ├── app.ts          # Main Express server root configuration
-│   └── tsconfig.json   # TypeScript compilation definitions
-├── Dockerfile          # Container specification
-├── docker-compose.yml  # Local developer orchestration (Node + PostgreSQL)
-└── README.md           # Setup and instructions guide
-```
+Never commit `.env` files or production credentials. Root and backend `.gitignore` files exclude `.env` and `.env.*` while allowing `.env.example`.
 
----
+## Render and Vercel configuration
 
-## Environment Variables (.env)
+On Render, set `DATABASE_URL`, `DIRECT_URL`, `JWT_SECRET`, `JWT_REFRESH_SECRET`, `RESEND_API_KEY`, and `EMAIL_FROM`. Set `CLIENT_URL` to the exact Vercel production origin; include any explicitly supported preview origins as comma-separated values or a narrowly scoped `CORS_ORIGIN_REGEX`. Set `NODE_ENV=production`. Add Gemini and Cloudinary variables if those integrations should use live services. Do not set a production URL in source code.
 
-Define the following values in your `backend/.env` file:
+On Vercel, set the frontend's server-side `BACKEND_API_URL` to the Render service base URL. The frontend BFF makes server-to-server API calls, so normal browser CORS does not apply to those calls. The Render CORS allowlist remains relevant to browser-origin requests and Socket.IO clients.
 
-```ini
-PORT=5000
-DATABASE_URL="postgresql://postgres:postgrespassword@localhost:5432/citizenconnect?schema=public"
-CLIENT_URL="http://localhost:3000"
+## API and health
 
-JWT_SECRET="your-jwt-access-secret-key"
-JWT_REFRESH_SECRET="your-jwt-refresh-secret-key"
+Existing API paths are mounted under `/api` for auth, complaints, users, notifications, and AI. Success responses use `{ "success": true, ...data }`; failures use `{ "success": false, "error": "...", "code": "..." }`. Validation errors use HTTP 400, authentication 401, authorization 403, missing resources 404, conflicts 409, and unexpected server errors 500.
 
-CLOUDINARY_CLOUD_NAME="your-cloudinary-cloud-name"
-CLOUDINARY_API_KEY="your-cloudinary-api-key"
-CLOUDINARY_API_SECRET="your-cloudinary-api-secret"
+`GET /health` and `GET /api/health` return HTTP 200 when the application database check succeeds and 503 otherwise. The response reports only overall status, timestamp, and uptime; it does not return database details or credentials.
 
-OPENAI_API_KEY="your-openai-api-key"
-```
+Run `npm test`, `npm run typecheck`, or `npm run build` from this directory. `npm run build` generates Prisma Client before compiling TypeScript.
 
----
+## Complaint management migration
 
-## Seeder Login Credentials
+Phase 3 adds complaint officer assignments, contact snapshots, image kinds, and auditable status history fields. Before deploying the new backend, review the generated PostgreSQL migration under `prisma/migrations/20261202150000_advanced_complaint_management` and apply it to the target database with `npx prisma migrate deploy` from this directory. The migration retains existing complaint rows and backfills the status-history transition columns. Do not start the new backend against a database until the migration has been applied.
 
-Run `npm run prisma:seed` to register the following default simulation accounts:
+## AI complaint intelligence migration
 
-1. **Chief Administrator:**
-   - **Email:** `admin@citizenconnect.gov`
-   - **Password:** `admin123`
-   - **Role:** `admin`
+Phase 4 adds nullable AI analysis and embedding data to complaints, preserving existing rows. Before deploying the Phase 4 backend, apply `prisma/migrations/20261203130000_ai_complaint_intelligence` with `npx prisma migrate deploy` from this directory. Set `GEMINI_API_KEY` on Render to enable provider-backed analysis and embeddings; without it, validated local fallback analysis remains available. AI recommendations remain advisory, and duplicate matches are review suggestions only.
 
-2. **Aria Sterling (Citizen):**
-   - **Email:** `citizen@gmail.com`
-   - **Password:** `citizen123`
-   - **Role:** `citizen`
+## Location map migration
 
----
-
-## Getting Started
-
-### Method 1: Local Installation
-
-1. Install backend dependencies:
-   ```bash
-   cd backend
-   npm install
-   ```
-
-2. Run migrations and seed data:
-   ```bash
-   npx prisma migrate dev --name init
-   npm run prisma:seed
-   ```
-
-3. Launch development server:
-   ```bash
-   npm run dev
-   ```
-
-*The Express API will serve on `http://localhost:5000`.*
-*Verify Swagger Documentation at `http://localhost:5000/api/docs`.*
-
-### Method 2: Docker Compose
-
-1. Build and run backend + PostgreSQL:
-   ```bash
-   docker-compose up --build
-   ```
-
----
-
-## API Endpoints List
-
-### Authentication
-- `POST /api/auth/register` - Create citizen account
-- `POST /api/auth/login` - Verify password, return access & refresh tokens and cookies
-- `POST /api/auth/logout` - Invalidate tokens
-- `POST /api/auth/refresh` - Generate new access tokens
-- `POST /api/auth/forgot-password` - Request a password reset token
-- `POST /api/auth/reset-password` - Set new password
-
-### Complaints
-- `POST /api/complaints` - Create a complaint (Image uploads to Cloudinary + AI Routing auto-applied)
-- `GET /api/complaints` - Query list of complaints (filters automatically by user role)
-- `GET /api/complaints/:id` - Fetch details of a single ticket
-- `PUT /api/complaints/:id` - Edit status, priority, department, estimation timelines
-- `DELETE /api/complaints/:id` - Administrator delete access
-
-### AI Utilities
-- `POST /api/ai/summarize` - Analyze text description (category, priority, department, 100-char summary)
-- `POST /api/ai/image-analyze` - Vision image inspection for blurry/unrelated photos
-- `POST /api/ai/chat` - Chatbot dialog with db retrieval fallback
-
-### Notifications
-- `GET /api/notifications` - Fetch user's status update notifications history
-- `PUT /api/notifications` - Mark notification(s) as read
-- `PATCH /api/notifications/:id` - Mark specific notification as read
+Phase 5 adds indexes for bounded latitude/longitude searches and common map filters. Apply `prisma/migrations/20261204120000_location_map_indexes` with `npx prisma migrate deploy` before deploying this backend. The authenticated map query requires viewport bounds, returns at most 200 results per request, and exposes rounded coordinates and non-identifying marker fields only.

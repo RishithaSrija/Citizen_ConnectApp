@@ -15,6 +15,9 @@ export default function StatusBadge({ value, type = 'status' }: StatusBadgeProps
       case 'Submitted':
         styles = { color: 'var(--status-submitted)', backgroundColor: 'var(--status-submitted-bg)' };
         break;
+      case 'Acknowledged':
+        styles = { color: 'var(--status-review)', backgroundColor: 'var(--status-review-bg)' };
+        break;
       case 'Under Review':
         styles = { color: 'var(--status-review)', backgroundColor: 'var(--status-review-bg)' };
         break;
@@ -30,6 +33,9 @@ export default function StatusBadge({ value, type = 'status' }: StatusBadgeProps
       case 'Closed':
         styles = { color: 'var(--status-closed)', backgroundColor: 'var(--status-closed-bg)' };
         break;
+      case 'Rejected':
+        styles = { color: 'var(--priority-high)', backgroundColor: 'var(--priority-high-bg)' };
+        break;
       default:
         styles = { color: 'var(--muted)', backgroundColor: 'var(--muted-light)' };
     }
@@ -43,6 +49,9 @@ export default function StatusBadge({ value, type = 'status' }: StatusBadgeProps
         styles = { color: 'var(--priority-medium)', backgroundColor: 'var(--priority-medium-bg)' };
         break;
       case 'High':
+        styles = { color: 'var(--priority-high)', backgroundColor: 'var(--priority-high-bg)' };
+        break;
+      case 'Critical':
         styles = { color: 'var(--priority-high)', backgroundColor: 'var(--priority-high-bg)' };
         break;
       default:

@@ -1,14 +1,27 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, {
+  createContext,
+  useContext,
+  useState,
+  useEffect,
+  useCallback,
+} from 'react';
 import { useRouter } from 'next/navigation';
-import { User } from '@/lib/db';
+import { User } from '@/types';
+import { apiFetch, SESSION_EXPIRED_EVENT, getDashboardPathForRole } from '@/lib/apiClient';
 
 interface AuthContextType {
-  user: Omit<User, 'password'> | null;
+  user: User | null;
   loading: boolean;
+  isAuthenticated: boolean;
   login: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
-  register: (name: string, email: string, password: string, phone: string) => Promise<{ success: boolean; error?: string }>;
+  register: (
+    name: string,
+    email: string,
+    password: string,
+    phone: string
+  ) => Promise<{ success: boolean; error?: string }>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
 }
@@ -16,26 +29,35 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<Omit<User, 'password'> | null>(null);
+  const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const router = useRouter();
 
   const refreshUser = useCallback(async () => {
     try {
-      const res = await fetch('/api/auth/me');
-      const data = await res.json();
-      if (data.user) {
-        setUser(data.user);
+      const res = await apiFetch('/api/auth/me');
+      if (res.ok) {
+        const data = await res.json();
+        setUser(data.user ?? null);
       } else {
         setUser(null);
       }
-    } catch (error) {
-      console.error('Failed to restore auth session:', error);
+    } catch {
       setUser(null);
     } finally {
       setLoading(false);
     }
   }, []);
+
+  // Handle session-expired events dispatched by apiFetch
+  useEffect(() => {
+    const handleExpired = () => {
+      setUser(null);
+      router.push('/login?expired=1');
+    };
+    window.addEventListener(SESSION_EXPIRED_EVENT, handleExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, handleExpired);
+  }, [router]);
 
   useEffect(() => {
     refreshUser();
@@ -43,7 +65,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = async (email: string, password: string) => {
     try {
-      const res = await fetch('/api/auth/login', {
+      const res = await apiFetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password }),
@@ -53,23 +75,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return { success: false, error: data.error || 'Login failed' };
       }
       setUser(data.user);
-      
-      // Route based on role
-      if (data.user.role === 'admin') {
-        router.push('/admin/dashboard');
-      } else {
-        router.push('/citizen/dashboard');
-      }
+      router.push(getDashboardPathForRole(data.user?.role));
       return { success: true };
-    } catch (error: any) {
-      console.error('Login action error:', error);
+    } catch {
       return { success: false, error: 'An unexpected connection error occurred' };
     }
   };
 
-  const register = async (name: string, email: string, password: string, phone: string) => {
+  const register = async (
+    name: string,
+    email: string,
+    password: string,
+    phone: string
+  ) => {
     try {
-      const res = await fetch('/api/auth/register', {
+      const res = await apiFetch('/api/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, email, password, phone }),
@@ -79,26 +99,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return { success: false, error: data.error || 'Registration failed' };
       }
       setUser(data.user);
-      router.push('/citizen/dashboard');
+      router.push(getDashboardPathForRole(data.user?.role));
       return { success: true };
-    } catch (error: any) {
-      console.error('Registration action error:', error);
+    } catch {
       return { success: false, error: 'An unexpected connection error occurred' };
     }
   };
 
   const logout = async () => {
     try {
-      await fetch('/api/auth/logout', { method: 'POST' });
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // best-effort
+    } finally {
       setUser(null);
       router.push('/login');
-    } catch (error) {
-      console.error('Logout action error:', error);
     }
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout, refreshUser }}>
+    <AuthContext.Provider
+      value={{ user, loading, isAuthenticated: Boolean(user), login, register, logout, refreshUser }}
+    >
       {children}
     </AuthContext.Provider>
   );

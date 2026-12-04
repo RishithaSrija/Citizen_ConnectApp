@@ -32,7 +32,8 @@ export default function CitizenLayout({ children }: { children: React.ReactNode 
     if (!loading && !user) {
       router.push('/login');
     } else if (!loading && user && user.role !== 'citizen') {
-      router.push('/admin/dashboard');
+      if (user.role === 'admin') router.push('/admin/dashboard');
+      else if (user.role === 'officer') router.push('/officer/dashboard');
     }
   }, [user, loading, router]);
 
@@ -96,11 +97,11 @@ export default function CitizenLayout({ children }: { children: React.ReactNode 
         <div className="sidebar-footer-stitch">
           <div className="user-profile-summary-stitch">
             <div className="profile-avatar-stitch">
-              JD
+              {user.name ? user.name.split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 2) : 'U'}
             </div>
             <div className="profile-info-stitch">
-              <span className="profile-name-stitch">John Doe</span>
-              <span className="profile-id-stitch">Citizen ID: 4829</span>
+              <span className="profile-name-stitch">{user.name}</span>
+              <span className="profile-id-stitch">{user.email}</span>
             </div>
           </div>
           <button onClick={logout} className="btn btn-secondary btn-signout-stitch" title="Sign Out">

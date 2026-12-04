@@ -1,6 +1,6 @@
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
   directUrl = env("DIRECT_URL")
 }
 
@@ -10,75 +10,98 @@ generator client {
 }
 
 model User {
-  id           String        @id @default(cuid())
+  id           String   @id @default(cuid())
   fullName     String
-  email        String        @unique
+  email        String   @unique
   phone        String
   password     String
-  role         String        @default("citizen") // citizen, officer, admin
+  role         String   @default("citizen") // citizen, officer, admin
   profileImage String?
-  createdAt    DateTime      @default(now())
+  createdAt    DateTime @default(now())
   refreshToken String?
   departmentId String?
-  
-  department   Department?   @relation(fields: [departmentId], references: [id], onDelete: SetNull)
-  complaints   Complaint[]   @relation("CitizenComplaints")
-  notifications Notification[]
-  chats        ChatHistory[]
+
+  department         Department?    @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  complaints         Complaint[]    @relation("CitizenComplaints")
+  assignedComplaints Complaint[]    @relation("OfficerComplaints")
+  statusUpdates      StatusUpdate[] @relation("StatusActor")
+  notifications      Notification[]
+  chats              ChatHistory[]
 }
 
 model Complaint {
-  id              String           @id @default(cuid())
-  complaintNumber String           @unique
-  title           String
-  description     String
-  category        String
-  latitude        Float
-  longitude       Float
-  address         String
-  status          String           @default("Submitted") // Submitted, Under Review, Assigned, In Progress, Resolved, Closed
-  priority        String           @default("Medium") // Low, Medium, High
-  aiSummary       Json?            // Storing the full AI summary object
-  citizenId       String
-  departmentId    String?
-  internalNotes   String?
+  id                      String   @id @default(cuid())
+  complaintNumber         String   @unique
+  title                   String
+  description             String
+  category                String
+  latitude                Float
+  longitude               Float
+  address                 String
+  status                  String   @default("Submitted") // Submitted, Acknowledged, Under Review, In Progress, Resolved, Closed, Rejected; Assigned retained for legacy rows
+  priority                String   @default("Medium") // Low, Medium, High, Critical
+  aiSummary               Json? // Storing the full AI summary object
+  aiAnalysis              Json?
+  aiEmbedding             Json?
+  citizenId               String
+  departmentId            String?
+  assignedOfficerId       String?
+  internalNotes           String?
   estimatedResolutionTime String?
-  contactPhone    String?
-  createdAt       DateTime         @default(now())
-  updatedAt       DateTime         @updatedAt
+  contactPhone            String?
+  contactEmail            String?
+  contactName             String?
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
 
-  citizen         User             @relation("CitizenComplaints", fields: [citizenId], references: [id], onDelete: Cascade)
+  citizen         User             @relation("CitizenComplaints", fields: [citizenId], references: [id], onDelete: Restrict)
   department      Department?      @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  assignedOfficer User?            @relation("OfficerComplaints", fields: [assignedOfficerId], references: [id], onDelete: SetNull)
   images          ComplaintImage[]
   statusUpdates   StatusUpdate[]
+
+  @@index([assignedOfficerId])
+  @@index([createdAt, category])
+  @@index([latitude, longitude])
+  @@index([category, status, priority, createdAt])
 }
 
 model ComplaintImage {
-  id          String    @id @default(cuid())
+  id          String @id @default(cuid())
   complaintId String
   imageUrl    String
-  
-  complaint   Complaint @relation(fields: [complaintId], references: [id], onDelete: Cascade)
+  kind        String @default("SUPPORTING")
+
+  complaint Complaint @relation(fields: [complaintId], references: [id], onDelete: Cascade)
 }
 
 model Department {
-  id          String      @id @default(cuid())
-  name        String      @unique
+  id          String @id @default(cuid())
+  name        String @unique
   description String
-  
-  complaints  Complaint[]
-  officers    User[]
+
+  complaints Complaint[]
+  officers   User[]
 }
 
 model StatusUpdate {
-  id          String    @id @default(cuid())
-  complaintId String
-  status      String
-  remarks     String?
-  updatedBy   String
-  timestamp   DateTime  @default(now())
-  
-  complaint   Complaint @relation(fields: [complaintId], references: [id], onDelete: Cascade)
+  id             String   @id @default(cuid())
+  complaintId    String
+  status         String
+  previousStatus String?
+  newStatus      String?
+  eventType      String   @default("STATUS_CHANGE")
+  visibility     String   @default("PUBLIC")
+  remarks        String?
+  updatedBy      String
+  updatedById    String?
+  timestamp      DateTime @default(now())
+
+  complaint Complaint @relation(fields: [complaintId], references: [id], onDelete: Restrict)
+  actor     User?     @relation("StatusActor", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@index([complaintId, timestamp])
+  @@index([updatedById])
 }
 
 model Notification {
@@ -88,8 +111,8 @@ model Notification {
   message   String
   read      Boolean  @default(false)
   createdAt DateTime @default(now())
-  
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model ChatHistory {
@@ -98,6 +121,6 @@ model ChatHistory {
   message   String
   response  String
   createdAt DateTime @default(now())
-  
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 }

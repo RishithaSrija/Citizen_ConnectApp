@@ -1,49 +1,79 @@
+import { randomBytes } from 'crypto';
 import { Request, Response } from 'express';
-import { PrismaClient } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import { prisma } from '../config/database';
+import { AuthenticatedRequest } from '../middleware/auth';
 import { AIService } from '../services/ai.service';
 import { CloudinaryService } from '../services/cloudinary.service';
 import { emitToUser } from '../sockets/socket';
-import { z } from 'zod';
+import { AppError, ForbiddenError, NotFoundError } from '../utils/AppError';
+import { sendSuccess } from '../utils/response';
 
-const prisma = new PrismaClient();
+const includeComplaint = {
+  citizen: true,
+  department: true,
+  assignedOfficer: { select: { id: true, fullName: true, email: true } },
+  images: true,
+  statusUpdates: { orderBy: { timestamp: 'asc' as const } },
+};
 
-const createComplaintSchema = z.object({
-  title: z.string().min(5, 'Title must be at least 5 characters.'),
-  description: z.string().min(10, 'Description must be at least 10 characters.'),
-  category: z.string(),
-  location: z.string(),
-  latitude: z.number().optional(),
-  longitude: z.number().optional(),
-  images: z.array(z.string()).optional(),
-  contactPhone: z.string().optional(),
-  aiSummary: z.any().optional(),
-});
+const allowedTransitions: Record<string, string[]> = {
+  Submitted: ['Acknowledged', 'Under Review', 'Rejected'],
+  Acknowledged: ['Under Review', 'In Progress', 'Rejected'],
+  'Under Review': ['In Progress', 'Rejected'],
+  Assigned: ['Acknowledged', 'Under Review', 'In Progress', 'Rejected'],
+  'In Progress': ['Under Review', 'Resolved', 'Rejected'],
+  Resolved: ['In Progress', 'Closed'],
+  Closed: [],
+  Rejected: [],
+};
+
+interface ComplaintAuditEvent {
+  status: string;
+  previousStatus: string;
+  newStatus: string;
+  eventType: string;
+  visibility: string;
+  remarks: string;
+}
 
 export class ComplaintsController {
-  // Helper to map category name to official seed department name
   private static getDepartmentNameFromCategory(category: string): string {
     switch (category) {
-      case 'Roads':
-        return 'Roads Department';
+      case 'Roads and Infrastructure': return 'Roads Department';
       case 'Water Supply':
-        return 'Water Department';
+      case 'Drainage': return 'Water Department';
       case 'Electricity':
-      case 'Street Lights':
-        return 'Electricity Department';
-      case 'Sanitation':
-        return 'Municipal Sanitation';
+      case 'Streetlights': return 'Electricity Department';
+      case 'Sanitation': return 'Municipal Sanitation';
+      case 'Waste Management': return 'Environment Department';
       case 'Public Safety':
-      case 'Other':
-        return 'Public Works';
-      case 'Environment':
-        return 'Environment Department';
-      default:
-        return 'Public Works';
+      case 'Other': return 'Public Works';
+      default: return 'Public Works';
     }
   }
 
-  // Serializer function to format database structure for frontend consumption
-  private static serializeComplaint(comp: any) {
+  private static serializeComplaint(comp: any, viewerRole: string) {
+    const updates = (Array.isArray(comp.statusUpdates) ? comp.statusUpdates : []) as any[];
+    const visibleUpdates = viewerRole === 'citizen'
+      ? updates.filter((update) => update.visibility !== 'INTERNAL')
+      : updates;
+    const safeUpdates = visibleUpdates.map((update) => ({
+      id: update.id,
+      status: update.status,
+      previousStatus: update.previousStatus,
+      newStatus: update.newStatus,
+      eventType: update.eventType,
+      visibility: update.visibility,
+      remarks: update.remarks,
+      updatedBy: update.updatedBy,
+      timestamp: update.timestamp,
+    }));
+    const aiAnalysis = comp.aiAnalysis && typeof comp.aiAnalysis === 'object'
+      ? (viewerRole === 'admin'
+        ? comp.aiAnalysis
+        : Object.fromEntries(Object.entries(comp.aiAnalysis).filter(([key]) => key !== 'duplicateCandidates')))
+      : null;
     return {
       id: comp.id,
       complaintNumber: comp.complaintNumber,
@@ -52,366 +82,316 @@ export class ComplaintsController {
       category: comp.category,
       priority: comp.priority,
       department: comp.department?.name || 'Awaiting Routing',
+      departmentId: comp.departmentId,
+      assignedOfficer: comp.assignedOfficer ? {
+        id: comp.assignedOfficer.id,
+        name: comp.assignedOfficer.fullName,
+      } : null,
       status: comp.status,
       location: comp.address,
       latitude: comp.latitude,
       longitude: comp.longitude,
-      images: comp.images ? comp.images.map((img: any) => img.imageUrl) : [],
+      images: (comp.images || []).filter((img: any) => img.kind !== 'RESOLUTION').map((img: any) => img.imageUrl),
+      resolutionEvidence: (comp.images || []).filter((img: any) => img.kind === 'RESOLUTION').map((img: any) => img.imageUrl),
       userId: comp.citizenId,
       userName: comp.citizen?.fullName || 'Unknown User',
+      contactName: comp.contactName || comp.citizen?.fullName || '',
+      contactEmail: comp.contactEmail || comp.citizen?.email || '',
       contactPhone: comp.contactPhone || comp.citizen?.phone || '',
-      internalNotes: comp.internalNotes || '',
+      internalNotes: viewerRole === 'citizen' ? '' : (comp.internalNotes || ''),
       estimatedResolutionTime: comp.estimatedResolutionTime || '',
       aiSummary: comp.aiSummary,
+      aiAnalysis,
       createdAt: comp.createdAt,
       updatedAt: comp.updatedAt,
-      statusUpdates: comp.statusUpdates || [],
+      statusUpdates: safeUpdates,
     };
   }
 
+  private static generateTicketNumber(): string {
+    const year = new Date().getFullYear();
+    const suffix = randomBytes(8).toString('hex').toUpperCase();
+    return `CC-${year}-${suffix}`;
+  }
+
+  private static async uploadImages(images: string[] = [], folder: string): Promise<string[]> {
+    return Promise.all(images.map((image) => CloudinaryService.uploadImage(image, folder)));
+  }
+
   static async create(req: Request, res: Response) {
-    try {
-      const user = (req as any).user;
-      const validated = createComplaintSchema.parse(req.body);
-
-      // 1. Generate formatted Complaint Number (CIV-YYYY-XXXX)
-      const currentYear = new Date().getFullYear();
-      const count = await prisma.complaint.count();
-      const complaintNumber = `CIV-${currentYear}-${String(count + 1).padStart(4, '0')}`;
-
-      // 2. Perform AI Text Analysis if not already analyzed on the frontend
-      let aiSummary = validated.aiSummary;
-      if (!aiSummary) {
-        aiSummary = await AIService.analyzeDescription(validated.description);
-      }
-
-      // 3. Resolve department mapping
-      const targetDeptName = aiSummary.recommendedDepartment || ComplaintsController.getDepartmentNameFromCategory(validated.category);
-      const dbDept = await prisma.department.findUnique({
-        where: { name: targetDeptName },
-      });
-
-      // 4. Upload base64 image items to Cloudinary
-      const imageUrls: string[] = [];
-      if (validated.images && validated.images.length > 0) {
-        for (const base64Str of validated.images) {
-          if (base64Str.trim()) {
-            const url = await CloudinaryService.uploadImage(base64Str);
-            imageUrls.push(url);
-          }
-        }
-      }
-
-      // 5. Save Complaint in Database
-      const priority = aiSummary.priority || 'Medium';
-      const newComp = await prisma.complaint.create({
-        data: {
-          complaintNumber,
-          title: validated.title,
-          description: validated.description,
-          category: validated.category,
-          latitude: validated.latitude || 37.7749,
-          longitude: validated.longitude || -122.4194,
-          address: validated.location,
-          priority: priority,
-          aiSummary: aiSummary,
-          citizenId: user.id,
-          departmentId: dbDept ? dbDept.id : null,
-          status: 'Submitted',
-          contactPhone: validated.contactPhone || user.phone,
-        },
-        include: {
-          citizen: true,
-          department: true,
-        },
-      });
-
-      // Create initial images records
-      if (imageUrls.length > 0) {
-        await prisma.complaintImage.createMany({
-          data: imageUrls.map(url => ({
-            complaintId: newComp.id,
-            imageUrl: url,
-          })),
-        });
-      }
-
-      // 6. Record status change logs in StatusUpdate
-      await prisma.statusUpdate.create({
-        data: {
-          complaintId: newComp.id,
-          status: 'Submitted',
-          remarks: 'Complaint submitted by citizen.',
-          updatedBy: 'System',
-        },
-      });
-
-      // 7. Create notification for the user
-      const notifMessage = `Your complaint "${validated.title}" has been successfully submitted and is under review.`;
-      const notif = await prisma.notification.create({
-        data: {
-          userId: user.id,
-          title: 'Grievance Submitted',
-          message: notifMessage,
-        },
-      });
-
-      // 8. Emit notification via socket
-      emitToUser(user.id, 'notification', {
-        id: notif.id,
-        message: notifMessage,
-        createdAt: notif.createdAt,
-        readStatus: false,
-      });
-
-      // Fetch complete record with attachments and status updates to return
-      const fullRecord = await prisma.complaint.findUnique({
-        where: { id: newComp.id },
-        include: {
-          citizen: true,
-          department: true,
-          images: true,
-          statusUpdates: { orderBy: { timestamp: 'asc' } },
-        },
-      });
-
-      return res.status(201).json({
-        message: 'Complaint submitted successfully.',
-        complaint: ComplaintsController.serializeComplaint(fullRecord),
-      });
-    } catch (error) {
-      if (error instanceof z.ZodError) {
-        return res.status(400).json({ error: error.errors[0].message });
-      }
-      console.error('Create complaint error:', error);
-      return res.status(500).json({ error: 'Server error while submitting complaint.' });
+    const user = (req as AuthenticatedRequest).user!;
+    const validated = req.body;
+    const analysis = await AIService.analyzeComplaint(validated.title, validated.description);
+    const embedding = await AIService.generateEmbedding(`${validated.title}. ${validated.description}`);
+    const departmentName = analysis.departmentRecommendation;
+    const knownDepartments = ['Roads Department', 'Water Department', 'Electricity Department', 'Municipal Sanitation', 'Public Works', 'Environment Department'];
+    let dbDept = knownDepartments.includes(departmentName)
+      ? await prisma.department.findUnique({ where: { name: departmentName } })
+      : null;
+    if (!dbDept) {
+      dbDept = await prisma.department.findUnique({ where: { name: ComplaintsController.getDepartmentNameFromCategory(validated.category) } });
     }
+    const duplicateCandidates = await AIService.findPotentialDuplicates({
+      category: validated.category,
+      predictedCategory: analysis.predictedCategory,
+      latitude: validated.latitude ?? 0,
+      longitude: validated.longitude ?? 0,
+      embedding,
+    });
+    const aiAnalysis = {
+      ...analysis,
+      departmentMatch: dbDept ? { id: dbDept.id, name: dbDept.name } : null,
+      duplicateCandidates,
+    };
+    const aiSummary = {
+      summary: analysis.summary,
+      category: analysis.predictedCategory,
+      priority: analysis.recommendedPriority,
+      recommendedDepartment: analysis.departmentRecommendation,
+      confidence: analysis.confidence,
+    };
+    const imageUrls = await ComplaintsController.uploadImages(validated.images, 'citizen-connect/supporting');
+    // AI priority is advisory. A staff member confirms or changes it later.
+    const priority = 'Medium';
+
+    let fullRecord: any;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const created = await prisma.complaint.create({
+          data: {
+            complaintNumber: ComplaintsController.generateTicketNumber(),
+            title: validated.title,
+            description: validated.description,
+            category: validated.category,
+            latitude: validated.latitude ?? 0,
+            longitude: validated.longitude ?? 0,
+            address: validated.location,
+            priority,
+            aiSummary,
+            aiAnalysis: aiAnalysis as unknown as Prisma.InputJsonValue,
+            aiEmbedding: embedding as unknown as Prisma.InputJsonValue,
+            citizenId: user.id,
+            departmentId: dbDept?.id ?? null,
+            status: 'Submitted',
+            contactName: validated.contactName || user.fullName,
+            contactEmail: validated.contactEmail || user.email,
+            contactPhone: validated.contactPhone || user.phone,
+            images: imageUrls.length ? {
+              create: imageUrls.map((imageUrl) => ({ imageUrl, kind: 'SUPPORTING' })),
+            } : undefined,
+            statusUpdates: {
+              create: {
+                status: 'Submitted', previousStatus: null, newStatus: 'Submitted',
+                eventType: 'STATUS_CHANGE', visibility: 'PUBLIC',
+                remarks: 'Complaint submitted.', updatedBy: user.fullName || user.role, updatedById: user.id,
+              },
+            },
+          },
+          include: includeComplaint,
+        });
+        fullRecord = created;
+        break;
+      } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002' && attempt < 2) continue;
+        throw error;
+      }
+    }
+    if (!fullRecord) throw new AppError('Could not allocate a complaint ticket. Please try again.', 503, 'TICKET_ALLOCATION_FAILED');
+
+    const notifMessage = `Your complaint "${validated.title}" has been submitted with ticket ${fullRecord.complaintNumber}.`;
+    const notif = await prisma.notification.create({ data: { userId: user.id, title: 'Complaint Submitted', message: notifMessage } });
+    emitToUser(user.id, 'notification', { id: notif.id, message: notifMessage, createdAt: notif.createdAt, readStatus: false });
+
+    return sendSuccess(res, {
+      message: 'Complaint submitted successfully.',
+      complaint: ComplaintsController.serializeComplaint(fullRecord, user.role),
+    }, 201);
   }
 
   static async list(req: Request, res: Response) {
-    try {
-      const user = (req as any).user;
-      const { category, status } = req.query;
-
-      const filterConditions: any = {};
-
-      // Role-based scoping
-      if (user.role === 'citizen') {
-        filterConditions.citizenId = user.id;
-      } else if (user.role === 'officer') {
-        // Officer only sees complaints assigned to their department
-        if (user.departmentId) {
-          filterConditions.departmentId = user.departmentId;
-        } else {
-          return res.status(200).json({ complaints: [] }); // Officer unassigned
-        }
+    const user = (req as AuthenticatedRequest).user!;
+    const { category, status, ticketId, view, priority, from, to, area, north, south, east, west, limit, offset } = req.query as unknown as {
+      category?: string; status?: string; ticketId?: string; view?: string; priority?: string;
+      from?: Date; to?: Date; area?: string; north?: number; south?: number; east?: number; west?: number;
+      limit: number; offset: number;
+    };
+    if (view === 'map') {
+      if ([north, south, east, west].some((value) => value === undefined)) {
+        throw new AppError('Map queries must include visible geographic bounds.', 400, 'MAP_BOUNDS_REQUIRED');
       }
-
-      // Query filters
-      if (category && category !== 'All') {
-        filterConditions.category = category as string;
-      }
-      if (status && status !== 'All') {
-        filterConditions.status = status as string;
-      }
-
-      const list = await prisma.complaint.findMany({
-        where: filterConditions,
-        include: {
-          citizen: true,
-          department: true,
-          images: true,
-          statusUpdates: { orderBy: { timestamp: 'asc' } },
-        },
+      if (south! > north!) throw new AppError('Map bounds are invalid.', 400, 'INVALID_MAP_BOUNDS');
+      const longitudeFilter: Prisma.ComplaintWhereInput = west! <= east!
+        ? { longitude: { gte: west, lte: east } }
+        : { OR: [{ longitude: { gte: west } }, { longitude: { lte: east } }] };
+      const mapWhere: Prisma.ComplaintWhereInput = {
+        AND: [
+          { status: status && status !== 'All' ? status : { not: 'Rejected' }, latitude: { gte: south, lte: north } },
+          longitudeFilter,
+          { NOT: { latitude: 0, longitude: 0 } },
+        ],
+      };
+      if (category && category !== 'All') mapWhere.category = category;
+      if (priority) mapWhere.priority = priority;
+      if (area) mapWhere.address = { contains: area, mode: 'insensitive' };
+      if (from || to) mapWhere.createdAt = { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) };
+      const rows = await prisma.complaint.findMany({
+        where: mapWhere,
+        select: { id: true, category: true, priority: true, status: true, latitude: true, longitude: true, createdAt: true },
         orderBy: { createdAt: 'desc' },
+        skip: offset,
+        take: limit + 1,
       });
-
-      const serialized = list.map(c => ComplaintsController.serializeComplaint(c));
-      return res.json({ complaints: serialized });
-    } catch (error) {
-      console.error('List complaints error:', error);
-      return res.status(500).json({ error: 'Server error while loading complaints.' });
+      const hasMore = rows.length > limit;
+      const pins = rows.slice(0, limit).map((complaint) => ({
+        id: complaint.id,
+        category: complaint.category,
+        priority: complaint.priority,
+        status: complaint.status,
+        // Round to roughly 100 m to avoid exposing a complainant's exact home location.
+        latitude: Number(complaint.latitude.toFixed(3)),
+        longitude: Number(complaint.longitude.toFixed(3)),
+        createdAt: complaint.createdAt,
+      }));
+      return sendSuccess(res, { complaints: pins, hasMore, nextOffset: hasMore ? offset + limit : null });
     }
+    const where: Prisma.ComplaintWhereInput = {};
+    if (user.role === 'citizen') where.citizenId = user.id;
+    if (user.role === 'officer') {
+      if (!user.departmentId) return sendSuccess(res, { complaints: [] });
+      where.departmentId = user.departmentId;
+      where.OR = [{ assignedOfficerId: null }, { assignedOfficerId: user.id }];
+    }
+    if (category && category !== 'All') where.category = category;
+    if (status && status !== 'All') where.status = status;
+    if (ticketId) where.complaintNumber = { contains: ticketId, mode: 'insensitive' };
+
+    const list = await prisma.complaint.findMany({ where, include: includeComplaint, orderBy: { createdAt: 'desc' } });
+    return sendSuccess(res, { complaints: list.map((comp) => ComplaintsController.serializeComplaint(comp, user.role)) });
   }
 
   static async getById(req: Request, res: Response) {
-    try {
-      const { id } = req.params;
-      const user = (req as any).user;
-
-      const comp = await prisma.complaint.findUnique({
-        where: { id },
-        include: {
-          citizen: true,
-          department: true,
-          images: true,
-          statusUpdates: { orderBy: { timestamp: 'asc' } },
-        },
-      });
-
-      if (!comp) {
-        return res.status(404).json({ error: 'Complaint ticket not found.' });
-      }
-
-      // Access checks
-      if (user.role === 'citizen' && comp.citizenId !== user.id) {
-        return res.status(403).json({ error: 'Unauthorized.' });
-      }
-      if (user.role === 'officer' && comp.departmentId !== user.departmentId) {
-        return res.status(403).json({ error: 'Unauthorized.' });
-      }
-
-      return res.json({ complaint: ComplaintsController.serializeComplaint(comp) });
-    } catch (error) {
-      console.error('Get complaint details error:', error);
-      return res.status(500).json({ error: 'Server error while loading complaint details.' });
+    const user = (req as AuthenticatedRequest).user!;
+    const comp = await prisma.complaint.findUnique({ where: { id: req.params.id }, include: includeComplaint });
+    if (!comp) throw new NotFoundError('Complaint ticket not found.', 'COMPLAINT_NOT_FOUND');
+    if (user.role === 'citizen' && comp.citizenId !== user.id) throw new ForbiddenError('You can only view your own complaints.');
+    if (user.role === 'officer' && (comp.departmentId !== user.departmentId || (comp.assignedOfficerId && comp.assignedOfficerId !== user.id))) {
+      throw new ForbiddenError('You can only view complaints assigned to you or awaiting officer assignment in your department.');
     }
+    return sendSuccess(res, { complaint: ComplaintsController.serializeComplaint(comp, user.role) });
   }
 
   static async update(req: Request, res: Response) {
-    try {
-      const { id } = req.params;
-      const user = (req as any).user;
-      const { status, department, priority, estimatedResolutionTime, internalNotes } = req.body;
-
-      const existing = await prisma.complaint.findUnique({
-        where: { id },
-        include: { citizen: true },
-      });
-
-      if (!existing) {
-        return res.status(404).json({ error: 'Complaint not found.' });
-      }
-
-      // Enforce status machine/access guards
-      // Citizen is ONLY allowed to transition from Resolved -> Closed
-      if (user.role === 'citizen') {
-        if (status !== 'Closed') {
-          return res.status(403).json({ error: 'Citizens are only allowed to close their own tickets.' });
-        }
-        if (existing.citizenId !== user.id) {
-          return res.status(403).json({ error: 'Unauthorized.' });
-        }
-      }
-
-      // Officer check: can only update status if assigned to their department
-      if (user.role === 'officer' && existing.departmentId !== user.departmentId) {
-        return res.status(403).json({ error: 'Officers can only update complaints within their department.' });
-      }
-
-      const updateData: any = {};
-      const logRemarks: string[] = [];
-
-      if (status && status !== existing.status) {
-        updateData.status = status;
-        logRemarks.push(`Status changed from ${existing.status} to ${status}`);
-      }
-
-      if (priority && priority !== existing.priority) {
-        updateData.priority = priority;
-        logRemarks.push(`Priority changed to ${priority}`);
-      }
-
-      if (estimatedResolutionTime && estimatedResolutionTime !== existing.estimatedResolutionTime) {
-        updateData.estimatedResolutionTime = estimatedResolutionTime;
-      }
-
-      if (internalNotes && internalNotes !== existing.internalNotes) {
-        updateData.internalNotes = internalNotes;
-      }
-
-      // If department assignment is overridden
-      if (department) {
-        const dbDept = await prisma.department.findUnique({
-          where: { name: department },
-        });
-        if (dbDept && dbDept.id !== existing.departmentId) {
-          updateData.departmentId = dbDept.id;
-          logRemarks.push(`Grievance assigned to ${department}`);
-        }
-      }
-
-      // Perform DB updates
-      const updated = await prisma.complaint.update({
-        where: { id },
-        data: updateData,
-        include: {
-          citizen: true,
-          department: true,
-          images: true,
-          statusUpdates: { orderBy: { timestamp: 'asc' } },
-        },
-      });
-
-      // Write audits logs to StatusUpdates
-      if (logRemarks.length > 0) {
-        const remarks = logRemarks.join('. ');
-        await prisma.statusUpdate.create({
-          data: {
-            complaintId: updated.id,
-            status: updated.status,
-            remarks: remarks,
-            updatedBy: user.fullName || user.role,
-          },
-        });
-
-        // Notify user about update
-        const notifMessage = `Your complaint "${updated.title}" was updated: ${remarks}.`;
-        const notif = await prisma.notification.create({
-          data: {
-            userId: updated.citizenId,
-            title: 'Ticket Status Update',
-            message: notifMessage,
-          },
-        });
-
-        // Emit real-time notification
-        emitToUser(updated.citizenId, 'notification', {
-          id: notif.id,
-          message: notifMessage,
-          createdAt: notif.createdAt,
-          readStatus: false,
-        });
-      }
-
-      // Re-fetch complete complaint record with latest status updates
-      const fullRecord = await prisma.complaint.findUnique({
-        where: { id: updated.id },
-        include: {
-          citizen: true,
-          department: true,
-          images: true,
-          statusUpdates: { orderBy: { timestamp: 'asc' } },
-        },
-      });
-
-      return res.json({
-        message: 'Complaint updated successfully.',
-        complaint: ComplaintsController.serializeComplaint(fullRecord),
-      });
-    } catch (error) {
-      console.error('Update complaint error:', error);
-      return res.status(500).json({ error: 'Server error while updating complaint details.' });
+    const user = (req as AuthenticatedRequest).user!;
+    const { status, department, officerId, priority, estimatedResolutionTime, remarks, resolutionEvidence = [] } = req.body;
+    const investigationNote: string | undefined = req.body.investigationNote ?? req.body.internalNotes;
+    if (user.role === 'citizen') {
+      throw new ForbiddenError('Citizens cannot directly update complaint status or staff records.');
     }
+
+    const existing = await prisma.complaint.findUnique({ where: { id: req.params.id }, include: includeComplaint });
+    if (!existing) throw new NotFoundError('Complaint ticket not found.', 'COMPLAINT_NOT_FOUND');
+    if (user.role === 'officer' && (existing.departmentId !== user.departmentId || (existing.assignedOfficerId && existing.assignedOfficerId !== user.id))) {
+      throw new ForbiddenError('Officers can only update complaints assigned to them or awaiting assignment in their department.');
+    }
+    if (user.role !== 'officer' && user.role !== 'admin') throw new ForbiddenError('Access denied.');
+    if (user.role === 'officer' && (department !== undefined || officerId !== undefined)) {
+      throw new ForbiddenError('Only administrators can assign departments and officers.');
+    }
+
+    const updateData: Prisma.ComplaintUncheckedUpdateInput = {};
+    const events: ComplaintAuditEvent[] = [];
+    if (status && status !== existing.status) {
+      const transitions = allowedTransitions[existing.status] ?? [];
+      if (!transitions.includes(status)) {
+        throw new AppError(`Status cannot move from ${existing.status} to ${status}.`, 409, 'INVALID_STATUS_TRANSITION');
+      }
+      if (status === 'Closed' && existing.status !== 'Resolved') {
+        throw new AppError('A complaint must be resolved before it can be closed.', 409, 'INVALID_STATUS_TRANSITION');
+      }
+      updateData.status = status;
+      events.push({ status, previousStatus: existing.status, newStatus: status, eventType: 'STATUS_CHANGE', visibility: 'PUBLIC', remarks: remarks || `Status changed to ${status}.` });
+    }
+
+    if (priority && priority !== existing.priority) {
+      updateData.priority = priority;
+      events.push({ status: status || existing.status, previousStatus: existing.status, newStatus: status || existing.status, eventType: 'PRIORITY_CHANGE', visibility: 'PUBLIC', remarks: `Priority changed to ${priority}.` });
+    }
+    if (estimatedResolutionTime !== undefined && estimatedResolutionTime !== existing.estimatedResolutionTime) {
+      updateData.estimatedResolutionTime = estimatedResolutionTime;
+      events.push({ status: status || existing.status, previousStatus: existing.status, newStatus: status || existing.status, eventType: 'ESTIMATE_CHANGE', visibility: 'PUBLIC', remarks: `Estimated resolution time updated to ${estimatedResolutionTime || 'not set'}.` });
+    }
+
+    let assignedDepartmentId = existing.departmentId;
+    if (department !== undefined && user.role === 'admin') {
+      const foundDepartment = await prisma.department.findUnique({ where: { name: department } });
+      if (!foundDepartment) throw new AppError('Selected department was not found.', 422, 'INVALID_DEPARTMENT');
+      assignedDepartmentId = foundDepartment.id;
+      if (foundDepartment.id !== existing.departmentId) {
+        updateData.departmentId = foundDepartment.id;
+        if (existing.assignedOfficerId) updateData.assignedOfficerId = null;
+        events.push({ status: status || existing.status, previousStatus: existing.status, newStatus: status || existing.status, eventType: 'ASSIGNMENT', visibility: 'PUBLIC', remarks: `Assigned to ${foundDepartment.name}.` });
+      }
+    }
+    if (officerId !== undefined && user.role === 'admin') {
+      if (officerId === null) {
+        if (existing.assignedOfficerId) {
+          updateData.assignedOfficerId = null;
+          events.push({ status: status || existing.status, previousStatus: existing.status, newStatus: status || existing.status, eventType: 'ASSIGNMENT', visibility: 'PUBLIC', remarks: 'Officer assignment removed.' });
+        }
+      } else {
+      const officer = await prisma.user.findUnique({ where: { id: officerId }, select: { id: true, fullName: true, role: true, departmentId: true } });
+      if (!officer || officer.role.toLowerCase() !== 'officer' || !officer.departmentId) {
+        throw new AppError('Selected officer was not found or has no department.', 422, 'INVALID_OFFICER');
+      }
+      if (assignedDepartmentId !== officer.departmentId) {
+        throw new AppError('Officer must belong to the complaint department.', 422, 'OFFICER_DEPARTMENT_MISMATCH');
+      }
+      if (officer.id !== existing.assignedOfficerId) {
+        updateData.assignedOfficerId = officer.id;
+        events.push({ status: status || existing.status, previousStatus: existing.status, newStatus: status || existing.status, eventType: 'ASSIGNMENT', visibility: 'PUBLIC', remarks: `Assigned to officer ${officer.fullName}.` });
+      }
+      }
+    }
+
+    if (investigationNote) {
+      if (user.role !== 'officer' && user.role !== 'admin') throw new ForbiddenError('Only complaint staff can add investigation notes.');
+      updateData.internalNotes = investigationNote;
+      events.push({ status: status || existing.status, previousStatus: existing.status, newStatus: status || existing.status, eventType: 'INVESTIGATION_NOTE', visibility: 'INTERNAL', remarks: investigationNote });
+    }
+
+    const evidenceUrls = await ComplaintsController.uploadImages(resolutionEvidence, 'citizen-connect/resolution');
+    if (evidenceUrls.length) {
+      events.push({ status: status || existing.status, previousStatus: existing.status, newStatus: status || existing.status, eventType: 'RESOLUTION_EVIDENCE', visibility: 'PUBLIC', remarks: 'Resolution evidence uploaded.' });
+    }
+
+    const tx = async (client: typeof prisma) => {
+      if (Object.keys(updateData).length) await client.complaint.update({ where: { id: existing.id }, data: updateData });
+      if (evidenceUrls.length) {
+        await Promise.all(evidenceUrls.map((imageUrl) => client.complaintImage.create({ data: { complaintId: existing.id, imageUrl, kind: 'RESOLUTION' } })));
+      }
+      for (const event of events) {
+        await client.statusUpdate.create({
+          data: { complaintId: existing.id, ...event, updatedBy: user.fullName || user.role, updatedById: user.id },
+        });
+      }
+    };
+    await prisma.$transaction(async (client) => tx(client as typeof prisma));
+
+    if (events.some((event) => event.visibility === 'PUBLIC')) {
+      const summary = events.filter((event) => event.visibility === 'PUBLIC').map((event) => event.remarks).join(' ');
+      const notification = await prisma.notification.create({
+        data: { userId: existing.citizenId, title: 'Complaint Update', message: `${existing.complaintNumber}: ${summary}` },
+      });
+      emitToUser(existing.citizenId, 'notification', { id: notification.id, message: notification.message, createdAt: notification.createdAt, readStatus: false });
+    }
+
+    const fullRecord = await prisma.complaint.findUnique({ where: { id: existing.id }, include: includeComplaint });
+    return sendSuccess(res, { message: 'Complaint updated successfully.', complaint: ComplaintsController.serializeComplaint(fullRecord, user.role) });
   }
 
   static async delete(req: Request, res: Response) {
-    try {
-      const { id } = req.params;
-      const user = (req as any).user;
-
-      if (user.role !== 'admin') {
-        return res.status(403).json({ error: 'Only administrators can delete complaint files.' });
-      }
-
-      await prisma.complaint.delete({
-        where: { id },
-      });
-
-      return res.json({ message: 'Complaint ticket deleted successfully.' });
-    } catch (error) {
-      console.error('Delete complaint error:', error);
-      return res.status(500).json({ error: 'Server error while deleting complaint.' });
-    }
+    const user = (req as AuthenticatedRequest).user!;
+    if (user.role !== 'admin') throw new ForbiddenError('Only administrators can delete complaint files.');
+    throw new AppError('Complaint records and their audit history cannot be deleted.', 409, 'COMPLAINT_HISTORY_PRESERVED');
   }
 }
