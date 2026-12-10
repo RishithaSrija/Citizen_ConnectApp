@@ -6,6 +6,7 @@ import { AuthenticatedRequest } from '../middleware/auth';
 import { AIService } from '../services/ai.service';
 import { CloudinaryService } from '../services/cloudinary.service';
 import { emitToUser } from '../sockets/socket';
+import { NotificationsService, NotificationInput } from '../services/notifications.service';
 import { AppError, ForbiddenError, NotFoundError } from '../utils/AppError';
 import { sendSuccess } from '../utils/response';
 
@@ -198,9 +199,20 @@ export class ComplaintsController {
     }
     if (!fullRecord) throw new AppError('Could not allocate a complaint ticket. Please try again.', 503, 'TICKET_ALLOCATION_FAILED');
 
-    const notifMessage = `Your complaint "${validated.title}" has been submitted with ticket ${fullRecord.complaintNumber}.`;
-    const notif = await prisma.notification.create({ data: { userId: user.id, title: 'Complaint Submitted', message: notifMessage } });
-    emitToUser(user.id, 'notification', { id: notif.id, message: notifMessage, createdAt: notif.createdAt, readStatus: false });
+    const submittedMessage = `Your complaint "${validated.title}" has been submitted with ticket ${fullRecord.complaintNumber}.`;
+    const notifications: NotificationInput[] = [{
+      userId: user.id, complaintId: fullRecord.id, type: 'COMPLAINT_SUBMITTED', eventKey: `COMPLAINT_SUBMITTED:${fullRecord.id}`,
+      title: 'Complaint submitted', message: submittedMessage, email: true,
+    }];
+    if (['High', 'Critical'].includes(analysis.recommendedPriority)) {
+      const admins = await prisma.user.findMany({ where: { role: { equals: 'admin', mode: 'insensitive' } }, select: { id: true } }).catch(() => []);
+      notifications.push(...admins.map((admin) => ({
+        userId: admin.id, complaintId: fullRecord.id, type: 'PRIORITY_REVIEW', eventKey: `PRIORITY_REVIEW:${fullRecord.id}`,
+        title: 'Complaint flagged for priority review',
+        message: `${fullRecord.complaintNumber} received an AI ${analysis.recommendedPriority.toLowerCase()} severity recommendation. The stored priority remains ${priority} until staff review.`, email: true,
+      })));
+    }
+    await NotificationsService.notifySafely(notifications);
 
     return sendSuccess(res, {
       message: 'Complaint submitted successfully.',
@@ -365,27 +377,69 @@ export class ComplaintsController {
     }
 
     const tx = async (client: typeof prisma) => {
+      const auditEventIds: string[] = [];
       if (Object.keys(updateData).length) await client.complaint.update({ where: { id: existing.id }, data: updateData });
       if (evidenceUrls.length) {
         await Promise.all(evidenceUrls.map((imageUrl) => client.complaintImage.create({ data: { complaintId: existing.id, imageUrl, kind: 'RESOLUTION' } })));
       }
       for (const event of events) {
-        await client.statusUpdate.create({
+        const auditEvent = await client.statusUpdate.create({
           data: { complaintId: existing.id, ...event, updatedBy: user.fullName || user.role, updatedById: user.id },
         });
+        auditEventIds.push(auditEvent.id);
       }
+      return auditEventIds;
     };
-    await prisma.$transaction(async (client) => tx(client as typeof prisma));
-
-    if (events.some((event) => event.visibility === 'PUBLIC')) {
-      const summary = events.filter((event) => event.visibility === 'PUBLIC').map((event) => event.remarks).join(' ');
-      const notification = await prisma.notification.create({
-        data: { userId: existing.citizenId, title: 'Complaint Update', message: `${existing.complaintNumber}: ${summary}` },
-      });
-      emitToUser(existing.citizenId, 'notification', { id: notification.id, message: notification.message, createdAt: notification.createdAt, readStatus: false });
-    }
+    const auditEventIds = await prisma.$transaction(async (client) => tx(client as typeof prisma));
 
     const fullRecord = await prisma.complaint.findUnique({ where: { id: existing.id }, include: includeComplaint });
+    if (!fullRecord) throw new NotFoundError('Complaint ticket not found.', 'COMPLAINT_NOT_FOUND');
+    const eventKeySuffix = auditEventIds.join(':') || fullRecord.updatedAt.toISOString();
+    const postCommitNotifications: NotificationInput[] = [];
+    const publicEvents = events.filter((event) => event.visibility === 'PUBLIC');
+    if (publicEvents.length) {
+      const summary = publicEvents.map((event) => event.remarks).join(' ');
+      const title = status === 'Acknowledged' ? 'Complaint acknowledged'
+        : status === 'Resolved' ? 'Complaint resolved'
+        : status === 'Rejected' ? 'Complaint rejected'
+        : status ? 'Complaint status updated' : 'Complaint assignment updated';
+      postCommitNotifications.push({
+        userId: existing.citizenId, complaintId: existing.id,
+        type: status === 'Resolved' ? 'COMPLAINT_RESOLVED' : status === 'Rejected' ? 'COMPLAINT_REJECTED' : status === 'Acknowledged' ? 'COMPLAINT_ACKNOWLEDGED' : 'COMPLAINT_UPDATED',
+        eventKey: `COMPLAINT_UPDATE:${existing.id}:${eventKeySuffix}`,
+        title, message: `${existing.complaintNumber}: ${summary}`, email: true,
+      });
+    }
+    if (existing.assignedOfficerId !== fullRecord.assignedOfficerId || existing.departmentId !== fullRecord.departmentId) {
+      if (existing.assignedOfficerId) postCommitNotifications.push({
+        userId: existing.assignedOfficerId, complaintId: existing.id, type: 'ASSIGNMENT_CHANGED',
+        eventKey: `ASSIGNMENT_REMOVED:${existing.id}:${eventKeySuffix}`, title: 'Complaint assignment changed',
+        message: `${existing.complaintNumber} has been reassigned to another officer.`, email: true,
+      });
+      if (fullRecord.assignedOfficerId) postCommitNotifications.push({
+        userId: fullRecord.assignedOfficerId, complaintId: existing.id, type: 'COMPLAINT_ASSIGNED',
+        eventKey: `COMPLAINT_ASSIGNED:${existing.id}:${eventKeySuffix}`, title: 'Complaint assigned to you',
+        message: `${existing.complaintNumber} (“${existing.title}”) has been assigned to you.`, email: true,
+      });
+      else if (existing.departmentId !== fullRecord.departmentId && fullRecord.departmentId) {
+        const departmentOfficers = await prisma.user.findMany({
+          where: { departmentId: fullRecord.departmentId, role: { equals: 'officer', mode: 'insensitive' } }, select: { id: true },
+        }).catch(() => []);
+        postCommitNotifications.push(...departmentOfficers.map((officer) => ({
+          userId: officer.id, complaintId: existing.id, type: 'DEPARTMENT_ASSIGNMENT',
+          eventKey: `DEPARTMENT_ASSIGNMENT:${existing.id}:${eventKeySuffix}`, title: 'New complaint in your department',
+          message: `${fullRecord.complaintNumber} (“${existing.title}”) has been routed to your department.`, email: true,
+        })));
+      }
+    }
+    if (['High', 'Critical'].includes(fullRecord.priority) && existing.priority !== fullRecord.priority) {
+      const admins = await prisma.user.findMany({ where: { role: { equals: 'admin', mode: 'insensitive' } }, select: { id: true } }).catch(() => []);
+      postCommitNotifications.push(...admins.map((admin) => ({
+        userId: admin.id, complaintId: existing.id, type: 'HIGH_PRIORITY', eventKey: `HIGH_PRIORITY:${existing.id}:${eventKeySuffix}`,
+        title: `${fullRecord.priority} priority complaint`, message: `${fullRecord.complaintNumber} was set to ${fullRecord.priority} priority.`, email: true,
+      })));
+    }
+    await NotificationsService.notifySafely(postCommitNotifications);
     return sendSuccess(res, { message: 'Complaint updated successfully.', complaint: ComplaintsController.serializeComplaint(fullRecord, user.role) });
   }
 

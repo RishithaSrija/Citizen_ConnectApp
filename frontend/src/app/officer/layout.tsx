@@ -19,7 +19,7 @@ import {
 
 export default function OfficerLayout({ children }: { children: React.ReactNode }) {
   const { user, loading, logout } = useAuth();
-  const { notifications, unreadCount, markAsRead, markAllAsRead } = useNotifications();
+  const { notifications, unreadCount, markAsRead, markAllAsRead, loadMoreNotifications, hasMoreNotifications } = useNotifications();
   const router = useRouter();
   const pathname = usePathname();
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -148,6 +148,7 @@ export default function OfficerLayout({ children }: { children: React.ReactNode 
                       </div>
                     ))
                   )}
+                  {hasMoreNotifications && <button type="button" className="btn-mark-all-stitch" onClick={() => void loadMoreNotifications()}>Load older notifications</button>}
                 </div>
               </div>
             )}

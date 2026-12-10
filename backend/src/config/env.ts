@@ -49,6 +49,13 @@ const envSchema = z.object({
   CLOUDINARY_CLOUD_NAME: z.string().optional().default(''),
   CLOUDINARY_API_KEY: z.string().optional().default(''),
   CLOUDINARY_API_SECRET: z.string().optional().default(''),
+  SLA_CRITICAL_HOURS: z.coerce.number().int().min(1).max(720).default(24),
+  SLA_HIGH_HOURS: z.coerce.number().int().min(1).max(720).default(72),
+  SLA_MEDIUM_HOURS: z.coerce.number().int().min(1).max(2160).default(168),
+  SLA_LOW_HOURS: z.coerce.number().int().min(1).max(4320).default(336),
+  SLA_WARNING_FRACTION: z.coerce.number().min(0.1).max(0.95).default(0.75),
+  SLA_ESCALATION_INTERVAL_HOURS: z.coerce.number().int().min(1).max(720).default(24),
+  NOTIFICATION_WORKER_INTERVAL_MS: z.coerce.number().int().min(10000).max(3600000).default(60000),
 }).superRefine((values, ctx) => {
   if (values.NODE_ENV !== 'production') return;
   if (!values.RESEND_API_KEY) {
@@ -90,6 +97,7 @@ export interface AppConfig {
     apiSecret: string;
     isConfigured: boolean;
   };
+  sla: { lowHours: number; mediumHours: number; highHours: number; criticalHours: number; warningFraction: number; escalationIntervalHours: number; workerIntervalMs: number };
 }
 
 function normalizeOrigin(origin: string): string {
@@ -161,6 +169,15 @@ export function loadConfig(rawEnv: NodeJS.ProcessEnv = process.env): AppConfig {
       apiKey: data.CLOUDINARY_API_KEY,
       apiSecret: data.CLOUDINARY_API_SECRET,
       isConfigured: isCloudinaryConfigured,
+    },
+    sla: {
+      lowHours: data.SLA_LOW_HOURS,
+      mediumHours: data.SLA_MEDIUM_HOURS,
+      highHours: data.SLA_HIGH_HOURS,
+      criticalHours: data.SLA_CRITICAL_HOURS,
+      warningFraction: data.SLA_WARNING_FRACTION,
+      escalationIntervalHours: data.SLA_ESCALATION_INTERVAL_HOURS,
+      workerIntervalMs: data.NOTIFICATION_WORKER_INTERVAL_MS,
     },
   };
 }

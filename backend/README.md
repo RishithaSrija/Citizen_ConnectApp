@@ -50,6 +50,10 @@ Copy `.env.example` for local development. The backend reads platform variables 
 | `GEMINI_MODEL` | Gemini text model used for complaint analysis and chat | Optional; defaults to `gemini-3.5-flash-lite` |
 | `GEMINI_EMBEDDING_MODEL` | Gemini embedding model used for duplicate suggestions | Optional; defaults to `gemini-embedding-001` |
 | `AI_REQUEST_TIMEOUT_MS` | Per-request provider timeout in milliseconds | Optional; defaults to 12000 |
+| `SLA_CRITICAL_HOURS`, `SLA_HIGH_HOURS`, `SLA_MEDIUM_HOURS`, `SLA_LOW_HOURS` | Complaint service targets by priority | Optional; defaults to 24h, 72h, 7d, 14d |
+| `SLA_WARNING_FRACTION` | Fraction of the SLA elapsed before the approaching-deadline notification | Optional; defaults to 0.75 |
+| `SLA_ESCALATION_INTERVAL_HOURS` | Repeat interval for overdue escalation stages | Optional; defaults to 24 |
+| `NOTIFICATION_WORKER_INTERVAL_MS` | Scheduled notification and SLA check interval | Optional; defaults to 60000 |
 | `CLOUDINARY_CLOUD_NAME` | Cloudinary account name for image uploads | Optional; configure with both credentials below |
 | `CLOUDINARY_API_KEY` | Cloudinary API key | Optional; configure with both credentials above/below |
 | `CLOUDINARY_API_SECRET` | Cloudinary API secret | Optional; configure with both credentials above |
@@ -81,3 +85,7 @@ Phase 4 adds nullable AI analysis and embedding data to complaints, preserving e
 ## Location map migration
 
 Phase 5 adds indexes for bounded latitude/longitude searches and common map filters. Apply `prisma/migrations/20261204120000_location_map_indexes` with `npx prisma migrate deploy` before deploying this backend. The authenticated map query requires viewport bounds, returns at most 200 results per request, and exposes rounded coordinates and non-identifying marker fields only.
+
+## Notification and SLA migration
+
+Phase 7 adds deduplication, complaint links, delivery status, and notification history indexes. Apply `prisma/migrations/20261209130000_notifications_sla_escalation` with `npx prisma migrate deploy` before deploying the backend. The backend starts a database-backed SLA/email worker in its long-running server process. On Render, keep at least one backend instance running; multiple instances are safe for notification creation because database uniqueness keys deduplicate events. Configure SLA variables as needed. Email uses the existing `RESEND_API_KEY` and `EMAIL_FROM` settings; failed deliveries retry with backoff and a stable provider idempotency key.

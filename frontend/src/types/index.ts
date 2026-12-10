@@ -105,7 +105,8 @@ export interface Notification {
   userId: string;
   title?: string;
   message: string;
-  type?: 'status_change' | 'assignment' | 'submission';
+  type?: string;
+  complaintId?: string | null;
   readStatus: boolean;
   createdAt: string;
 }

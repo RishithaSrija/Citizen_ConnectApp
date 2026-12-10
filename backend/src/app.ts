@@ -18,6 +18,7 @@ import healthRoutes from './routes/health.routes';
 import { initializeSocket } from './sockets/socket';
 import { logger } from './utils/logger';
 import { AppError } from './utils/AppError';
+import { NotificationWorker } from './services/notifications.service';
 
 export interface AppInstance {
   app: express.Express;
@@ -126,6 +127,7 @@ export function createApp(): AppInstance {
 
 export async function startServer(): Promise<HttpServer> {
   await connectDatabase();
+  NotificationWorker.start();
 
   const { httpServer } = createApp();
 
@@ -141,6 +143,7 @@ export async function startServer(): Promise<HttpServer> {
 
   const shutdown = async (signal: string) => {
     logger.info('Shutdown signal received', { signal });
+    NotificationWorker.stop();
     httpServer.close(async () => {
       await disconnectDatabase();
       process.exit(0);

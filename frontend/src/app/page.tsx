@@ -2,7 +2,7 @@
 
 import React from 'react';
 import Link from 'next/link';
-import { Sparkles, ShieldCheck, MapPin, Bot, Users, CheckCircle, ArrowRight } from 'lucide-react';
+import { Sparkles, ShieldCheck, MapPin, Bot, Users, ArrowRight, BarChart3 } from 'lucide-react';
 
 export default function LandingPage() {
   return (
@@ -46,22 +46,8 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* Statistics Section */}
       <section className="stats-section container animate-fade-in">
-        <div className="stats-grid">
-          <div className="stat-card">
-            <h3>4,820+</h3>
-            <p>Issues Resolved</p>
-          </div>
-          <div className="stat-card">
-            <h3>98.2%</h3>
-            <p>Department Accuracy</p>
-          </div>
-          <div className="stat-card">
-            <h3>34 Hours</h3>
-            <p>Avg Resolution Speed</p>
-          </div>
-        </div>
+        <Link href="/transparency" className="transparency-link"><BarChart3 size={22} /><span><strong>View public service statistics</strong><small>Explore live complaint and resolution data</small></span><ArrowRight size={18} /></Link>
       </section>
 
       {/* Features Grid */}
@@ -209,6 +195,11 @@ export default function LandingPage() {
           text-align: center;
           box-shadow: var(--shadow-md);
         }
+
+        .transparency-link { display:flex; align-items:center; justify-content:center; gap:14px; width:max-content; max-width:100%; margin:auto; padding:16px 22px; border:1px solid var(--card-border); border-radius:14px; background:var(--card); color:var(--primary); text-decoration:none; box-shadow:var(--shadow-sm); }
+        .transparency-link span { display:flex; flex-direction:column; gap:3px; }
+        .transparency-link small { color:var(--muted); font-size:12px; }
+        .transparency-link:hover { border-color:var(--primary); }
 
         @media (max-width: 600px) {
           .stats-grid {

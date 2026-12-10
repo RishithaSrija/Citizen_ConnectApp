@@ -5,12 +5,14 @@ import { validateRequest } from '../middleware/validate';
 import { asyncHandler } from '../utils/asyncHandler';
 import {
   notificationIdParamSchema,
+  notificationsQuerySchema,
   updateNotificationSchema,
 } from '../validators/notifications.validator';
 
 const router = Router();
 
-router.get('/', authenticateJWT, asyncHandler(NotificationsController.list));
+router.get('/unread-count', authenticateJWT, asyncHandler(NotificationsController.unreadCount));
+router.get('/', authenticateJWT, validateRequest({ query: notificationsQuerySchema }), asyncHandler(NotificationsController.list));
 router.put(
   '/',
   authenticateJWT,

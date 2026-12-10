@@ -8,21 +8,32 @@ export class NotificationsController {
   static async list(req: Request, res: Response) {
     const user = (req as AuthenticatedRequest).user!;
 
-    const list = await prisma.notification.findMany({
-      where: { userId: user.id },
-      orderBy: { createdAt: 'desc' },
-    });
+    const { page, pageSize } = req.query as unknown as { page: number; pageSize: number };
+    const where = { userId: user.id };
+    const [rows, total, unreadCount] = await Promise.all([
+      prisma.notification.findMany({ where, orderBy: { createdAt: 'desc' }, skip: (page - 1) * pageSize, take: pageSize }),
+      prisma.notification.count({ where }),
+      prisma.notification.count({ where: { ...where, read: false } }),
+    ]);
 
-    const formatted = list.map((n) => ({
+    const formatted = rows.map((n) => ({
       id: n.id,
       userId: n.userId,
       title: n.title,
       message: n.message,
+      type: n.type,
+      complaintId: n.complaintId,
       readStatus: n.read,
       createdAt: n.createdAt,
     }));
 
-    return sendSuccess(res, { notifications: formatted });
+    return sendSuccess(res, { notifications: formatted, unreadCount, pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) } });
+  }
+
+  static async unreadCount(req: Request, res: Response) {
+    const user = (req as AuthenticatedRequest).user!;
+    const count = await prisma.notification.count({ where: { userId: user.id, read: false } });
+    return sendSuccess(res, { unreadCount: count });
   }
 
   static async updateRead(req: Request, res: Response) {

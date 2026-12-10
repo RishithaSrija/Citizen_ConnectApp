@@ -59,6 +59,7 @@ model Complaint {
   assignedOfficer User?            @relation("OfficerComplaints", fields: [assignedOfficerId], references: [id], onDelete: SetNull)
   images          ComplaintImage[]
   statusUpdates   StatusUpdate[]
+  notifications   Notification[]
 
   @@index([assignedOfficerId])
   @@index([createdAt, category])
@@ -105,14 +106,25 @@ model StatusUpdate {
 }
 
 model Notification {
-  id        String   @id @default(cuid())
-  userId    String
-  title     String
-  message   String
-  read      Boolean  @default(false)
-  createdAt DateTime @default(now())
+  id                 String    @id @default(cuid())
+  userId             String
+  title              String
+  message            String
+  type               String    @default("GENERAL")
+  read               Boolean   @default(false)
+  eventKey           String?   @unique
+  complaintId        String?
+  emailStatus        String    @default("NONE")
+  emailAttempts      Int       @default(0)
+  lastEmailAttemptAt DateTime?
+  createdAt          DateTime  @default(now())
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  complaint Complaint? @relation(fields: [complaintId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([userId, read, createdAt])
+  @@index([emailStatus, lastEmailAttemptAt])
 }
 
 model ChatHistory {

@@ -7,6 +7,7 @@ import { useRouter, usePathname } from 'next/navigation';
 import Link from 'next/link';
 import {
   BarChart3,
+  ChartNoAxesCombined,
   ClipboardList,
   MessageSquare,
   Users,
@@ -22,7 +23,7 @@ import {
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
   const { user, loading, logout } = useAuth();
-  const { notifications, unreadCount, markAsRead, markAllAsRead } = useNotifications();
+  const { notifications, unreadCount, markAsRead, markAllAsRead, loadMoreNotifications, hasMoreNotifications } = useNotifications();
   const router = useRouter();
   const pathname = usePathname();
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -61,6 +62,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
   const menuItems = [
     { title: 'Home', path: '/admin/dashboard', icon: <BarChart3 size={18} /> },
+    { title: 'Analytics', path: '/admin/analytics', icon: <ChartNoAxesCombined size={18} /> },
     { title: 'Reports', path: '/admin/complaints', icon: <ClipboardList size={18} /> },
     { title: 'AI Chat', path: '/admin/chat', icon: <MessageSquare size={18} /> },
     { title: 'Track', path: '/admin/users', icon: <Users size={18} /> },
@@ -160,6 +162,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
                       </div>
                     ))
                   )}
+                  {hasMoreNotifications && <button type="button" className="btn-mark-all-stitch" onClick={() => void loadMoreNotifications()}>Load older notifications</button>}
                 </div>
               </div>
             )}

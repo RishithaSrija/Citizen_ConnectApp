@@ -161,6 +161,8 @@ const origNotificationFindUnique = prisma.notification.findUnique;
 const origNotificationCreate = prisma.notification.create;
 const origNotificationUpdate = prisma.notification.update;
 const origNotificationUpdateMany = prisma.notification.updateMany;
+const origNotificationCount = prisma.notification.count;
+const origNotificationCreateMany = prisma.notification.createMany;
 const origStatusUpdateCreate = prisma.statusUpdate.create;
 const origChatHistoryCreate = prisma.chatHistory.create;
 
@@ -184,6 +186,8 @@ after(() => {
   (prisma.notification as any).create = origNotificationCreate;
   (prisma.notification as any).update = origNotificationUpdate;
   (prisma.notification as any).updateMany = origNotificationUpdateMany;
+  (prisma.notification as any).count = origNotificationCount;
+  (prisma.notification as any).createMany = origNotificationCreateMany;
   (prisma.statusUpdate as any).create = origStatusUpdateCreate;
   (prisma.chatHistory as any).create = origChatHistoryCreate;
 
@@ -514,6 +518,7 @@ test('Complaints, AI, Notifications, and Users routes work end-to-end with Beare
         ? { ...citizenUser, id: 'user-admin', role: 'admin', fullName: 'Test Admin' }
         : null;
   (prisma.user as any).update = async ({ data }: any) => ({ ...citizenUser, ...data });
+  (prisma.user as any).findMany = async () => [];
   (prisma.complaint as any).findMany = async () => [sampleComplaint];
   (prisma.complaint as any).findFirst = async () => sampleComplaint;
   (prisma.complaint as any).findUnique = async ({ where }: any) =>
@@ -538,6 +543,7 @@ test('Complaints, AI, Notifications, and Users routes work end-to-end with Beare
       createdAt: new Date(),
     },
   ];
+  (prisma.notification as any).count = async ({ where }: any) => where.read === false ? 1 : 3;
   (prisma.notification as any).findUnique = async () => ({
     id: 'notif-1',
     userId: citizenUser.id,
@@ -549,6 +555,7 @@ test('Complaints, AI, Notifications, and Users routes work end-to-end with Beare
     read: false,
     createdAt: new Date(),
   });
+  (prisma.notification as any).createMany = async () => ({ count: 1 });
   (prisma.notification as any).updateMany = async () => ({ count: 1 });
   (prisma.notification as any).update = async () => ({ id: 'notif-1', read: true });
   (prisma.chatHistory as any).create = async ({ data }: any) => ({ id: 'chat-1', ...data });
@@ -652,6 +659,11 @@ test('Complaints, AI, Notifications, and Users routes work end-to-end with Beare
   // GET /api/notifications & PUT /api/notifications
   const notifListRes = await requestApp({ path: '/api/notifications', headers: authHeaders });
   assert.equal(notifListRes.status, 200);
+  assert.equal(notifListRes.json().unreadCount, 1);
+  assert.equal(notifListRes.json().pagination.pageSize, 30);
+  const unreadCountRes = await requestApp({ path: '/api/notifications/unread-count', headers: authHeaders });
+  assert.equal(unreadCountRes.status, 200);
+  assert.equal(unreadCountRes.json().unreadCount, 1);
   const notifMarkRes = await requestApp({
     method: 'PUT',
     path: '/api/notifications',
