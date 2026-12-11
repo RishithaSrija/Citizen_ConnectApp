@@ -20,6 +20,48 @@ import { logger } from './utils/logger';
 import { AppError } from './utils/AppError';
 import { NotificationWorker } from './services/notifications.service';
 
+const SENSITIVE_LOG_KEY =
+  /password|passwd|secret|token|credential|authorization|api[_-]?key|url|connection[_-]?string|private[_-]?key|access[_-]?key/i;
+const SENSITIVE_ENV_NAME =
+  /password|passwd|secret|token|credential|authorization|api[_-]?key|database[_-]?url|direct[_-]?url|private[_-]?key|access[_-]?key/i;
+const URL_PATTERN = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>]+/gi;
+const SENSITIVE_ASSIGNMENT =
+  /(\b(?:password|passwd|secret|token|credential|authorization|api[_-]?key|url|connection[_-]?string)\b\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi;
+
+function sanitizeStartupLogValue(value: unknown, key = '', depth = 0): unknown {
+  if (depth >= 5) return '[TRUNCATED]';
+  if (SENSITIVE_LOG_KEY.test(key)) return '[REDACTED]';
+
+  if (typeof value === 'string') {
+    let sanitized = value
+      .replace(URL_PATTERN, '[REDACTED_URL]')
+      .replace(SENSITIVE_ASSIGNMENT, '$1[REDACTED]')
+      .replace(/\bBearer\s+\S+/gi, 'Bearer [REDACTED]');
+
+    // Also remove configured secrets if Prisma includes one verbatim in its error.
+    for (const [envName, secret] of Object.entries(process.env)) {
+      if (secret && secret.length >= 8 && SENSITIVE_ENV_NAME.test(envName)) {
+        sanitized = sanitized.split(secret).join('[REDACTED]');
+      }
+    }
+    return sanitized;
+  }
+
+  if (Array.isArray(value)) {
+    return value.slice(0, 50).map((item) => sanitizeStartupLogValue(item, '', depth + 1));
+  }
+
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .slice(0, 50)
+        .map(([field, item]) => [field, sanitizeStartupLogValue(item, field, depth + 1)])
+    );
+  }
+
+  return value;
+}
+
 export interface AppInstance {
   app: express.Express;
   httpServer: HttpServer;
@@ -160,8 +202,15 @@ const { app } = createApp();
 
 if (require.main === module) {
   startServer().catch((error) => {
+    const startupError = error instanceof Error
+      ? error as Error & { code?: unknown; meta?: unknown }
+      : null;
+
     logger.error('Failed to start backend server', {
-      errorName: error instanceof Error ? error.name : 'UnknownError',
+      errorName: sanitizeStartupLogValue(startupError?.name ?? 'UnknownError'),
+      errorMessage: sanitizeStartupLogValue(startupError?.message ?? String(error)),
+      errorCode: sanitizeStartupLogValue(startupError?.code),
+      errorMeta: sanitizeStartupLogValue(startupError?.meta),
     });
     process.exit(1);
   });
